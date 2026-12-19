@@ -1,0 +1,6 @@
+{
+  "name": "SnapFetch",
+  "description": "Fast, ad-free video and audio downloader designed for YouTube ReVanced external downloads.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
