@@ -265,12 +265,13 @@ object FastChunkDownloader {
         val backoffMs = longArrayOf(300L, 800L, 1500L, 2500L)
         var lastError: Throwable? = null
 
+        val userAgent = resolveUserAgentForUrl(url)
         for (attempt in 0..MAX_CHUNK_RETRIES) {
             currentCoroutineContext().ensureActive()
             var writtenThisAttempt = 0L
             try {
                 val requestBuilder = Request.Builder()
-                    .header("User-Agent", NativeOkHttpClient.USER_AGENT)
+                    .header("User-Agent", userAgent)
                 val request = if (isGoogleVideo) {
                     requestBuilder
                         .url(buildRangeUrl(url, chunk.start, chunk.end))
@@ -355,7 +356,7 @@ object FastChunkDownloader {
     ): File = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", NativeOkHttpClient.USER_AGENT)
+            .header("User-Agent", resolveUserAgentForUrl(url))
             .build()
 
         NativeOkHttpClient.downloadClient.newCall(request).execute().use { response ->
@@ -408,18 +409,48 @@ object FastChunkDownloader {
     private fun isGoogleVideoUrl(url: String): Boolean =
         url.contains("googlevideo.com", ignoreCase = true)
 
+    private fun resolveUserAgentForUrl(url: String): String {
+        val client = parseQueryParameter(url, "c")?.uppercase().orEmpty()
+        return when (client) {
+            "IOS" -> "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+            "ANDROID", "ANDROID_VR", "ANDROID_TESTSUITE" ->
+                "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
+            else -> NativeOkHttpClient.USER_AGENT
+        }
+    }
+
     private fun buildRangeUrl(url: String, start: Long, end: Long): String {
-        val separator = if (url.contains('?')) '&' else '?'
-        return "$url${separator}range=$start-$end"
+        val fragmentIndex = url.indexOf('#')
+        val baseAndQuery = if (fragmentIndex >= 0) url.substring(0, fragmentIndex) else url
+        val fragment = if (fragmentIndex >= 0) url.substring(fragmentIndex) else ""
+
+        val queryIndex = baseAndQuery.indexOf('?')
+        if (queryIndex < 0) {
+            return "$baseAndQuery?range=$start-$end$fragment"
+        }
+
+        val base = baseAndQuery.substring(0, queryIndex)
+        val query = baseAndQuery.substring(queryIndex + 1)
+        val params = query.split('&')
+            .filter { it.isNotEmpty() && !it.startsWith("range=", ignoreCase = true) }
+            .toMutableList()
+        params.add("range=$start-$end")
+        return "$base?${params.joinToString("&")}$fragment"
+    }
+
+    private fun parseQueryParameter(url: String, name: String): String? {
+        val query = url.substringAfter('?', missingDelimiterValue = "")
+            .substringBefore('#')
+        if (query.isEmpty()) return null
+        val target = "$name="
+        return query.split('&')
+            .firstOrNull { it.startsWith(target, ignoreCase = true) }
+            ?.substringAfter('=')
+            ?.takeIf { it.isNotEmpty() }
     }
 
     private fun parseGoogleVideoClen(url: String): Long? {
-        val query = url.substringAfter('?', missingDelimiterValue = "")
-        if (query.isEmpty()) return null
-        return query.split('&')
-            .firstOrNull { it.startsWith("clen=", ignoreCase = true) }
-            ?.substringAfter('=')
-            ?.substringBefore('#')
+        return parseQueryParameter(url, "clen")
             ?.toLongOrNull()
             ?.takeIf { it > 0L }
     }
@@ -434,7 +465,7 @@ object FastChunkDownloader {
 
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", NativeOkHttpClient.USER_AGENT)
+            .header("User-Agent", resolveUserAgentForUrl(url))
             .header("Range", "bytes=0-0")
             .build()
 
