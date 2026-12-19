@@ -40,6 +40,8 @@ data class FormatOption(
     val audioStreamUrl: String? = null,
     val videoSizeBytes: Long = 0L,
     val audioSizeBytes: Long = 0L,
+    val hasExactVideoSize: Boolean = false,
+    val hasExactAudioSize: Boolean = false,
     val isNativeExtracted: Boolean = false
 )
 

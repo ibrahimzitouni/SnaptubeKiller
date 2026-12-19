@@ -99,19 +99,22 @@ object FormatExtractor {
             ext = audioExt,
             sizeBytes = audioBytes,
             isEstimatedSize = audioEstimated,
+            audioFormatId = chosenAudio?.itag?.toString(),
             audioMode = AudioMode.M4A_FAST,
             targetBitrateKbps = m4aBitrate,
             isQuickOption = true,
             audioStreamUrl = chosenAudioUrl,
             audioSizeBytes = audioBytes,
+            hasExactAudioSize = !audioEstimated && audioBytes > 0L,
             isNativeExtracted = true
         )
 
+        val hasExactAudio = !audioEstimated && audioBytes > 0L
         val allMusic = listOf(
             fastM4a,
-            mp3Option(AudioMode.MP3_128, 128, durationSec, false, chosenAudioUrl, audioBytes, true),
-            mp3Option(AudioMode.MP3_192, 192, durationSec, false, chosenAudioUrl, audioBytes, true),
-            mp3Option(AudioMode.MP3_320, 320, durationSec, true, chosenAudioUrl, audioBytes, true)
+            mp3Option(AudioMode.MP3_128, 128, durationSec, false, chosenAudioUrl, audioBytes, hasExactAudio, true),
+            mp3Option(AudioMode.MP3_192, 192, durationSec, false, chosenAudioUrl, audioBytes, hasExactAudio, true),
+            mp3Option(AudioMode.MP3_320, 320, durationSec, true, chosenAudioUrl, audioBytes, hasExactAudio, true)
         )
         val quickMusic = listOf(fastM4a, allMusic.last())
 
@@ -160,6 +163,8 @@ object FormatExtractor {
                     ext = if (best.format == MediaFormat.WEBM) "webm" else "mp4",
                     sizeBytes = totalBytes,
                     isEstimatedSize = isEstimated,
+                    videoFormatId = best.itag.toString(),
+                    audioFormatId = if (needsAudioMerge) chosenAudio?.itag?.toString() else null,
                     height = bucketHeight,
                     is60Fps = is60Fps,
                     isHdr = isHdr,
@@ -167,6 +172,8 @@ object FormatExtractor {
                     audioStreamUrl = if (needsAudioMerge) chosenAudioUrl else null,
                     videoSizeBytes = videoBytes,
                     audioSizeBytes = if (needsAudioMerge) audioBytes else 0L,
+                    hasExactVideoSize = !videoEstimated && videoBytes > 0L,
+                    hasExactAudioSize = needsAudioMerge && !audioEstimated && audioBytes > 0L,
                     isNativeExtracted = true
                 )
             }
@@ -223,6 +230,7 @@ object FormatExtractor {
             ).roundToInt().coerceIn(64, 320)
         val directAudioUrl = chosenAudio?.url?.takeIf { isDirectHttpUrl(it) }
 
+        val hasExactAudio = !audioEstimated && audioBytes > 0L
         val fastM4aOption = FormatOption(
             id = "audio_m4a_fast",
             mediaType = MediaType.AUDIO,
@@ -238,14 +246,15 @@ object FormatExtractor {
             isQuickOption = true,
             audioStreamUrl = directAudioUrl,
             audioSizeBytes = audioBytes,
+            hasExactAudioSize = hasExactAudio,
             isNativeExtracted = false
         )
 
         val allMusic = listOf(
             fastM4aOption,
-            mp3Option(AudioMode.MP3_128, 128, durationSec, false, directAudioUrl, audioBytes, false),
-            mp3Option(AudioMode.MP3_192, 192, durationSec, false, directAudioUrl, audioBytes, false),
-            mp3Option(AudioMode.MP3_320, 320, durationSec, true, directAudioUrl, audioBytes, false)
+            mp3Option(AudioMode.MP3_128, 128, durationSec, false, directAudioUrl, audioBytes, hasExactAudio, false),
+            mp3Option(AudioMode.MP3_192, 192, durationSec, false, directAudioUrl, audioBytes, hasExactAudio, false),
+            mp3Option(AudioMode.MP3_320, 320, durationSec, true, directAudioUrl, audioBytes, hasExactAudio, false)
         )
         val quickMusic = listOf(fastM4aOption, allMusic.last())
 
@@ -305,6 +314,8 @@ object FormatExtractor {
                     audioStreamUrl = if (needsAudioMerge) directAudioUrl else null,
                     videoSizeBytes = videoBytes,
                     audioSizeBytes = if (needsAudioMerge) audioBytes else 0L,
+                    hasExactVideoSize = !videoEstimated && videoBytes > 0L,
+                    hasExactAudioSize = needsAudioMerge && hasExactAudio,
                     isNativeExtracted = false
                 )
             }
@@ -354,6 +365,7 @@ object FormatExtractor {
         isQuick: Boolean,
         audioStreamUrl: String?,
         sourceAudioBytes: Long,
+        hasExactAudioSize: Boolean,
         isNativeExtracted: Boolean
     ): FormatOption {
         val estimatedBytes = if (durationSec > 0L) {
@@ -375,6 +387,7 @@ object FormatExtractor {
             isQuickOption = isQuick,
             audioStreamUrl = audioStreamUrl,
             audioSizeBytes = sourceAudioBytes,
+            hasExactAudioSize = hasExactAudioSize,
             isNativeExtracted = isNativeExtracted
         )
     }

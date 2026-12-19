@@ -367,7 +367,7 @@ fun SettingsScreen(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "${settings.maxConnectionsPerDownload}x parallel 2 MB chunks (native + aria2c fallback)",
+                                        text = "${settings.maxConnectionsPerDownload}x parallel 4 MB chunks (native + aria2c fallback)",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -390,7 +390,7 @@ fun SettingsScreen(
                                 label = "Max connections per download: ${settings.maxConnectionsPerDownload}",
                                 enabled = settings.useAria2c,
                                 canDecrement = settings.maxConnectionsPerDownload > 1,
-                                canIncrement = settings.maxConnectionsPerDownload < 16,
+                                canIncrement = settings.maxConnectionsPerDownload < 12,
                                 onDecrement = { onChangeConnections(settings.maxConnectionsPerDownload - 1) },
                                 onIncrement = { onChangeConnections(settings.maxConnectionsPerDownload + 1) },
                                 testTagPrefix = "connections"
@@ -522,7 +522,7 @@ fun SettingsScreen(
             title = { Text("SnapFetch v${BuildConfig.VERSION_NAME}") },
             text = {
                 Text(
-                    text = "Ad-free video & audio downloader built with yt-dlp, FFmpeg, and aria2c.\n\nNo storage permissions required — completed files are saved cleanly into Movies/SnapFetch and Music/SnapFetch via Android MediaStore.",
+                    text = "Ad-free video & audio downloader built with NewPipeExtractor, a native turbo multi-connection downloader, plus yt-dlp, FFmpeg, and aria2c fallback.\n\nNo storage permissions required — completed files are saved cleanly into Movies/SnapFetch and Music/SnapFetch via Android MediaStore.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },

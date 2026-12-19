@@ -618,6 +618,7 @@ private fun ActiveDownloadCard(
                 add(job.stageText)
             } else {
                 add("${job.progressPercent.toInt().coerceIn(0, 100)}%")
+                if (job.stageText.isNotBlank()) add(job.stageText)
                 if (job.speedText.isNotBlank()) add(job.speedText)
                 val eta = FormatUtils.formatEta(job.etaSeconds)
                 if (eta.isNotBlank()) add("ETA $eta")

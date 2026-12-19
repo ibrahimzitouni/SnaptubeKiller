@@ -9,6 +9,7 @@ import com.example.engine.YtDlpInitializer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.schabi.newpipe.extractor.NewPipe
 
@@ -35,6 +36,7 @@ class SnapFetchApp : Application() {
             historyStore.load()
         }
         appScope.launch {
+            delay(1500L)
             val state = YtDlpInitializer.ensureInitialized(this@SnapFetchApp)
             if (state is EngineInitState.Ready && state.version.isNotBlank()) {
                 settingsStore.setYtDlpVersion(state.version)

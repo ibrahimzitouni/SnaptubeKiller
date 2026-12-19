@@ -8,9 +8,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -21,7 +21,7 @@ import com.example.data.UrlExtractor
 import com.example.engine.DownloadQueueManager
 import com.example.engine.FormatExtractor
 import com.example.ui.theme.SnapFetchTheme
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 
 class QuickDownloadActivity : ComponentActivity() {
 
@@ -43,13 +43,13 @@ class QuickDownloadActivity : ComponentActivity() {
             SnapFetchTheme {
                 val context = LocalContext.current
                 val app = context.applicationContext as SnapFetchApp
-                val scope = rememberCoroutineScope()
                 val settings by app.settingsStore.settingsFlow.collectAsStateWithLifecycle(
                     initialValue = AppSettings()
                 )
                 val url = incomingUrlState.value
+                var retryKey by remember { mutableIntStateOf(0) }
 
-                var fetchState by remember(url) {
+                var fetchState by remember(url, retryKey) {
                     mutableStateOf<FormatFetchState?>(
                         url?.let {
                             FormatFetchState.Loading(
@@ -60,28 +60,23 @@ class QuickDownloadActivity : ComponentActivity() {
                     )
                 }
 
-                fun loadFormats(targetUrl: String) {
-                    fetchState = FormatFetchState.Loading(
-                        url = targetUrl,
-                        fallbackThumbnail = UrlExtractor.fallbackThumbnail(targetUrl)
-                    )
-                    scope.launch {
-                        val result = FormatExtractor.fetchMetadata(context, targetUrl)
+                LaunchedEffect(url, retryKey) {
+                    if (url != null) {
+                        fetchState = FormatFetchState.Loading(
+                            url = url,
+                            fallbackThumbnail = UrlExtractor.fallbackThumbnail(url)
+                        )
+                        val result = FormatExtractor.fetchMetadata(context, url)
+                        if (!isActive) return@LaunchedEffect
                         fetchState = result.fold(
                             onSuccess = { FormatFetchState.Loaded(it) },
                             onFailure = {
                                 FormatFetchState.Error(
-                                    url = targetUrl,
+                                    url = url,
                                     message = it.localizedMessage ?: "Failed to load formats"
                                 )
                             }
                         )
-                    }
-                }
-
-                LaunchedEffect(url) {
-                    if (url != null) {
-                        loadFormats(url)
                     }
                 }
 
@@ -91,7 +86,12 @@ class QuickDownloadActivity : ComponentActivity() {
                         useAria2c = settings.useAria2c,
                         aria2cConnections = settings.maxConnectionsPerDownload,
                         onDismiss = { finish() },
-                        onRetry = { loadFormats(it) },
+                        onRetry = { retryUrl ->
+                            if (retryUrl != incomingUrlState.value) {
+                                incomingUrlState.value = retryUrl
+                            }
+                            retryKey++
+                        },
                         onDownloadClick = { metadata, format ->
                             DownloadQueueManager.enqueue(context, metadata, format)
                             Toast.makeText(

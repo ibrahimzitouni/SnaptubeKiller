@@ -55,7 +55,7 @@ object BundledFfmpegRunner {
         runFfmpeg(context, jobId, args, outputMp3File)
     }
 
-    private fun runFfmpeg(
+    private suspend fun runFfmpeg(
         context: Context,
         jobId: String,
         args: List<String>,
@@ -63,7 +63,13 @@ object BundledFfmpegRunner {
     ): Result<File> {
         return try {
             val appContext = context.applicationContext
-            FFmpeg.getInstance().init(appContext)
+            val initState = YtDlpInitializer.ensureInitialized(appContext)
+            if (initState is EngineInitState.Failed) {
+                return Result.failure(IllegalStateException(initState.message))
+            }
+            if (initState is EngineInitState.Ready && !initState.ffmpegReady) {
+                FFmpeg.getInstance().init(appContext)
+            }
 
             val nativeDir = File(appContext.applicationInfo.nativeLibraryDir)
             val ffmpegBin = File(nativeDir, "libffmpeg.so")
@@ -71,7 +77,13 @@ object BundledFfmpegRunner {
                 return Result.failure(IllegalStateException("libffmpeg.so not found in nativeLibraryDir"))
             }
 
-            val libDir = File(appContext.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib")
+            val packagesDir = File(appContext.noBackupFilesDir, "youtubedl-android/packages")
+            val libDirs = listOf(
+                File(packagesDir, "ffmpeg/usr/lib"),
+                File(packagesDir, "python/usr/lib"),
+                File(packagesDir, "aria2c/usr/lib"),
+                nativeDir
+            )
             val command = buildList {
                 add(ffmpegBin.absolutePath)
                 addAll(args)
@@ -81,11 +93,12 @@ object BundledFfmpegRunner {
                 redirectErrorStream(true)
                 val env = environment()
                 val existingLd = env["LD_LIBRARY_PATH"].orEmpty()
-                val ldPaths = listOfNotNull(
-                    libDir.absolutePath.takeIf { libDir.exists() },
-                    nativeDir.absolutePath,
-                    existingLd.takeIf { it.isNotBlank() }
-                ).joinToString(":")
+                val ldPaths = buildList {
+                    libDirs.forEach { dir ->
+                        if (dir.exists()) add(dir.absolutePath)
+                    }
+                    if (existingLd.isNotBlank()) add(existingLd)
+                }.joinToString(":")
                 env["LD_LIBRARY_PATH"] = ldPaths
             }
 

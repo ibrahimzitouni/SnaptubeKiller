@@ -19,6 +19,7 @@ import com.example.engine.FormatExtractor
 import com.example.engine.YtDlpInitializer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -96,6 +97,7 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
         )
         fetchJob = viewModelScope.launch {
             val result = FormatExtractor.fetchMetadata(app, cleanUrl)
+            if (!isActive) return@launch
             _formatPickerState.value = result.fold(
                 onSuccess = { FormatFetchState.Loaded(it) },
                 onFailure = {
@@ -110,6 +112,8 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun dismissFormatPicker() {
+        fetchJob?.cancel()
+        fetchJob = null
         _formatPickerState.value = null
     }
 

@@ -41,10 +41,27 @@ object FastMp4Muxer {
             muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val outVideoTrack = muxer.addTrack(videoFormat)
             val outAudioTrack = muxer.addTrack(audioFormat)
+            val rotation = runCatching {
+                if (videoFormat.containsKey(MediaFormat.KEY_ROTATION)) {
+                    videoFormat.getInteger(MediaFormat.KEY_ROTATION)
+                } else {
+                    null
+                }
+            }.getOrNull()
+            if (rotation != null) {
+                runCatching { muxer.setOrientationHint(rotation) }
+            }
             muxer.start()
             muxerStarted = true
 
-            val buffer = ByteBuffer.allocateDirect(SAMPLE_BUFFER_SIZE)
+            val maxInputSize = runCatching {
+                if (videoFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                    videoFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+                } else {
+                    0
+                }
+            }.getOrDefault(0)
+            val buffer = ByteBuffer.allocateDirect(maxOf(SAMPLE_BUFFER_SIZE, maxInputSize))
             val bufferInfo = MediaCodec.BufferInfo()
 
             copySamples(videoExtractor, muxer, outVideoTrack, buffer, bufferInfo)

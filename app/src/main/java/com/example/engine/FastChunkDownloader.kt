@@ -2,6 +2,7 @@ package com.example.engine
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -37,10 +38,11 @@ data class ChunkProgress(
 )
 
 object FastChunkDownloader {
-    private const val CHUNK_SIZE = 2L * 1024L * 1024L // 2 MB anti-throttle chunk size
-    private const val BUFFER_SIZE = 32 * 1024 // 32 KB read loop for fast pause/cancel response
+    private const val CHUNK_SIZE = 4L * 1024L * 1024L // 4 MB anti-throttle chunk size
+    private const val BUFFER_SIZE = 128 * 1024 // 128 KB read loop for high throughput
     private const val MAX_CHUNK_RETRIES = 4
     private const val PROGRESS_EMIT_INTERVAL_MS = 200L
+    private const val STATE_PERSIST_INTERVAL_MS = 2000L
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -102,6 +104,7 @@ object FastChunkDownloader {
         }
 
         val stateWriteMutex = Mutex()
+        val lastPersistTimeMs = AtomicLong(0L)
         val downloadedAtomic = AtomicLong(
             completedSet.sumOf { idx ->
                 val start = idx * CHUNK_SIZE
@@ -146,8 +149,12 @@ object FastChunkDownloader {
             }
         }
 
-        suspend fun persistState() {
+        suspend fun persistState(force: Boolean = false) {
+            val now = System.currentTimeMillis()
+            if (!force && (now - lastPersistTimeMs.get()) < STATE_PERSIST_INTERVAL_MS) return
             stateWriteMutex.withLock {
+                val recheckNow = System.currentTimeMillis()
+                if (!force && (recheckNow - lastPersistTimeMs.get()) < STATE_PERSIST_INTERVAL_MS) return
                 runCatching {
                     val snapshot = ChunkResumeState(
                         totalBytes = totalBytes,
@@ -155,6 +162,7 @@ object FastChunkDownloader {
                         completedChunks = completedSet.toList().sorted()
                     )
                     stateFile.writeText(json.encodeToString(snapshot))
+                    lastPersistTimeMs.set(recheckNow)
                 }
             }
         }
@@ -175,6 +183,7 @@ object FastChunkDownloader {
             return@withContext targetFile
         }
 
+        var completedSuccessfully = false
         try {
             RandomAccessFile(targetFile, "rw").use { raf ->
                 if (raf.length() < totalBytes) {
@@ -185,6 +194,7 @@ object FastChunkDownloader {
                 pendingChunks.forEach { queue.trySend(it) }
                 queue.close()
 
+                val isGoogleVideo = isGoogleVideoUrl(url)
                 val workersCount = min(clampedConnections, pendingChunks.size)
                 coroutineScope {
                     repeat(workersCount) {
@@ -194,6 +204,7 @@ object FastChunkDownloader {
                                 currentCoroutineContext().ensureActive()
                                 val chunkBytes = downloadChunkWithRetry(
                                     url = url,
+                                    isGoogleVideo = isGoogleVideo,
                                     chunk = chunk,
                                     fileChannel = channel,
                                     buffer = byteArray,
@@ -208,7 +219,7 @@ object FastChunkDownloader {
                                     }
                                 )
                                 completedSet.add(chunk.index)
-                                persistState()
+                                persistState(force = false)
                                 if (chunkBytes <= 0L) {
                                     throw IOException("Empty chunk received for index ${chunk.index}")
                                 }
@@ -218,7 +229,9 @@ object FastChunkDownloader {
                 }
                 channel.force(false)
             }
+            completedSuccessfully = true
         } catch (_: RangeNotSupportedException) {
+            completedSet.clear()
             stateFile.delete()
             return@withContext downloadSingleStream(
                 url = url,
@@ -227,6 +240,12 @@ object FastChunkDownloader {
                 expectedTotalBytes = totalBytes,
                 onProgress = onProgress
             )
+        } finally {
+            if (!completedSuccessfully && completedSet.isNotEmpty()) {
+                withContext(NonCancellable) {
+                    persistState(force = true)
+                }
+            }
         }
 
         emitTelemetry(force = true)
@@ -236,6 +255,7 @@ object FastChunkDownloader {
 
     private suspend fun downloadChunkWithRetry(
         url: String,
+        isGoogleVideo: Boolean,
         chunk: ChunkRange,
         fileChannel: FileChannel,
         buffer: ByteArray,
@@ -249,22 +269,35 @@ object FastChunkDownloader {
             currentCoroutineContext().ensureActive()
             var writtenThisAttempt = 0L
             try {
-                val request = Request.Builder()
-                    .url(url)
+                val requestBuilder = Request.Builder()
                     .header("User-Agent", NativeOkHttpClient.USER_AGENT)
-                    .header("Range", "bytes=${chunk.start}-${chunk.end}")
-                    .build()
+                val request = if (isGoogleVideo) {
+                    requestBuilder
+                        .url(buildRangeUrl(url, chunk.start, chunk.end))
+                        .build()
+                } else {
+                    requestBuilder
+                        .url(url)
+                        .header("Range", "bytes=${chunk.start}-${chunk.end}")
+                        .build()
+                }
 
-                NativeOkHttpClient.client.newCall(request).execute().use { response ->
+                NativeOkHttpClient.downloadClient.newCall(request).execute().use { response ->
                     val code = response.code
                     if (code == 403 || code == 410) {
                         throw StreamExpiredException(code, "Stream URL expired (HTTP $code)")
                     }
-                    if (code == 200) {
-                        throw RangeNotSupportedException("Server ignored Range request (HTTP 200)")
-                    }
-                    if (code != 206) {
-                        throw IOException("Chunk ${chunk.index} failed with HTTP $code")
+                    if (isGoogleVideo) {
+                        if (code != 200 && code != 206) {
+                            throw IOException("Chunk ${chunk.index} failed with HTTP $code")
+                        }
+                    } else {
+                        if (code == 200) {
+                            throw RangeNotSupportedException("Server ignored Range request (HTTP 200)")
+                        }
+                        if (code != 206) {
+                            throw IOException("Chunk ${chunk.index} failed with HTTP $code")
+                        }
                     }
                     val body = response.body ?: throw IOException("Empty response body")
                     val input = body.byteStream()
@@ -325,7 +358,7 @@ object FastChunkDownloader {
             .header("User-Agent", NativeOkHttpClient.USER_AGENT)
             .build()
 
-        NativeOkHttpClient.client.newCall(request).execute().use { response ->
+        NativeOkHttpClient.downloadClient.newCall(request).execute().use { response ->
             val code = response.code
             if (code == 403 || code == 410) {
                 throw StreamExpiredException(code, "Stream URL expired (HTTP $code)")
@@ -372,7 +405,33 @@ object FastChunkDownloader {
 
     private data class ProbeResult(val totalBytes: Long, val supportsRange: Boolean)
 
+    private fun isGoogleVideoUrl(url: String): Boolean =
+        url.contains("googlevideo.com", ignoreCase = true)
+
+    private fun buildRangeUrl(url: String, start: Long, end: Long): String {
+        val separator = if (url.contains('?')) '&' else '?'
+        return "$url${separator}range=$start-$end"
+    }
+
+    private fun parseGoogleVideoClen(url: String): Long? {
+        val query = url.substringAfter('?', missingDelimiterValue = "")
+        if (query.isEmpty()) return null
+        return query.split('&')
+            .firstOrNull { it.startsWith("clen=", ignoreCase = true) }
+            ?.substringAfter('=')
+            ?.substringBefore('#')
+            ?.toLongOrNull()
+            ?.takeIf { it > 0L }
+    }
+
     private fun probeRemoteFile(url: String): ProbeResult {
+        if (isGoogleVideoUrl(url)) {
+            val clen = parseGoogleVideoClen(url)
+            if (clen != null) {
+                return ProbeResult(totalBytes = clen, supportsRange = true)
+            }
+        }
+
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", NativeOkHttpClient.USER_AGENT)
@@ -380,7 +439,7 @@ object FastChunkDownloader {
             .build()
 
         return runCatching {
-            NativeOkHttpClient.client.newCall(request).execute().use { response ->
+            NativeOkHttpClient.downloadClient.newCall(request).execute().use { response ->
                 val code = response.code
                 if (code == 403 || code == 410) {
                     throw StreamExpiredException(code, "Stream URL expired (HTTP $code)")
