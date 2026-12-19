@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Application
+import android.os.StatFs
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.SnapFetchApp
@@ -9,7 +10,6 @@ import com.example.data.DownloadJob
 import com.example.data.FormatOption
 import com.example.data.HistoryItem
 import com.example.data.MediaStoreSaver
-import com.example.data.MediaType
 import com.example.data.UrlExtractor
 import com.example.data.VideoMetadata
 import com.example.engine.DownloadQueueManager
@@ -32,6 +32,11 @@ enum class HistoryFilter {
     VIDEO,
     AUDIO
 }
+
+data class DeviceStorageInfo(
+    val freeBytes: Long = 0L,
+    val totalBytes: Long = 0L
+)
 
 class DownloadsViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as SnapFetchApp
@@ -64,8 +69,11 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
     private val _tempCacheSizeBytes = MutableStateFlow(0L)
     val tempCacheSizeBytes: StateFlow<Long> = _tempCacheSizeBytes.asStateFlow()
 
+    private val _deviceStorage = MutableStateFlow(DeviceStorageInfo())
+    val deviceStorage: StateFlow<DeviceStorageInfo> = _deviceStorage.asStateFlow()
+
     init {
-        refreshTempCacheSize()
+        refreshStorageMetrics()
     }
 
     fun setSearchQuery(query: String) {
@@ -104,7 +112,7 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
     fun enqueueDownload(metadata: VideoMetadata, format: FormatOption) {
         DownloadQueueManager.enqueue(app, metadata, format)
         _formatPickerState.value = null
-        refreshTempCacheSize()
+        refreshStorageMetrics()
     }
 
     fun pauseJob(jobId: String) = DownloadQueueManager.pause(app, jobId)
@@ -117,12 +125,17 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             MediaStoreSaver.deleteFromDevice(app, item.mediaStoreUri)
             app.historyStore.removeItem(item.id)
+            refreshStorageMetrics()
             onComplete()
         }
     }
 
     fun setUseAria2c(enabled: Boolean) {
         viewModelScope.launch { app.settingsStore.setUseAria2c(enabled) }
+    }
+
+    fun setMaxConnections(count: Int) {
+        viewModelScope.launch { app.settingsStore.setMaxConnectionsPerDownload(count) }
     }
 
     fun setMaxConcurrency(count: Int) {
@@ -145,17 +158,22 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
     fun clearTempCache(onComplete: () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             DownloadQueueManager.clearTempCache(app)
-            val bytes = calculateCacheSize()
+            val cacheBytes = calculateCacheSize()
+            val storage = readDeviceStorage()
             withContext(Dispatchers.Main) {
-                _tempCacheSizeBytes.value = bytes
+                _tempCacheSizeBytes.value = cacheBytes
+                _deviceStorage.value = storage
                 onComplete()
             }
         }
     }
 
-    fun refreshTempCacheSize() {
+    fun refreshStorageMetrics() {
         viewModelScope.launch(Dispatchers.IO) {
-            _tempCacheSizeBytes.value = calculateCacheSize()
+            val cacheBytes = calculateCacheSize()
+            val storage = readDeviceStorage()
+            _tempCacheSizeBytes.value = cacheBytes
+            _deviceStorage.value = storage
         }
     }
 
@@ -165,23 +183,13 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
         return root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
 
-    fun filterHistory(
-        items: List<HistoryItem>,
-        query: String,
-        filter: HistoryFilter
-    ): List<HistoryItem> {
-        val q = query.trim().lowercase()
-        return items.filter { item ->
-            val matchesType = when (filter) {
-                HistoryFilter.ALL -> true
-                HistoryFilter.VIDEO -> item.mediaType == MediaType.VIDEO
-                HistoryFilter.AUDIO -> item.mediaType == MediaType.AUDIO
-            }
-            val matchesQuery = q.isEmpty() ||
-                item.title.lowercase().contains(q) ||
-                item.channel.lowercase().contains(q) ||
-                item.formatLabel.lowercase().contains(q)
-            matchesType && matchesQuery
-        }
+    private fun readDeviceStorage(): DeviceStorageInfo {
+        return runCatching {
+            val stat = StatFs(app.filesDir.absolutePath)
+            DeviceStorageInfo(
+                freeBytes = stat.availableBytes,
+                totalBytes = stat.totalBytes
+            )
+        }.getOrDefault(DeviceStorageInfo())
     }
 }

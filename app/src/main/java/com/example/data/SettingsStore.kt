@@ -14,6 +14,7 @@ private val Context.snapFetchDataStore by preferencesDataStore(name = "snapfetch
 class SettingsStore(private val context: Context) {
     private object Keys {
         val USE_ARIA2C = booleanPreferencesKey("use_aria2c")
+        val MAX_CONNECTIONS = intPreferencesKey("max_connections_per_download")
         val MAX_CONCURRENT = intPreferencesKey("max_concurrent_downloads")
         val YTDLP_VERSION = stringPreferencesKey("ytdlp_version")
     }
@@ -21,6 +22,7 @@ class SettingsStore(private val context: Context) {
     val settingsFlow: Flow<AppSettings> = context.snapFetchDataStore.data.map { prefs ->
         AppSettings(
             useAria2c = prefs[Keys.USE_ARIA2C] ?: true,
+            maxConnectionsPerDownload = (prefs[Keys.MAX_CONNECTIONS] ?: 8).coerceIn(1, 16),
             maxConcurrentDownloads = (prefs[Keys.MAX_CONCURRENT] ?: 2).coerceIn(1, 3),
             installedYtDlpVersion = prefs[Keys.YTDLP_VERSION] ?: "Unknown"
         )
@@ -29,6 +31,12 @@ class SettingsStore(private val context: Context) {
     suspend fun setUseAria2c(enabled: Boolean) {
         context.snapFetchDataStore.edit { prefs ->
             prefs[Keys.USE_ARIA2C] = enabled
+        }
+    }
+
+    suspend fun setMaxConnectionsPerDownload(connections: Int) {
+        context.snapFetchDataStore.edit { prefs ->
+            prefs[Keys.MAX_CONNECTIONS] = connections.coerceIn(1, 16)
         }
     }
 

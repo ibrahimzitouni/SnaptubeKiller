@@ -1,17 +1,11 @@
 package com.example.ui
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,29 +27,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -75,6 +61,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -96,6 +83,8 @@ sealed interface FormatFetchState {
 @Composable
 fun FormatPickerBottomSheet(
     state: FormatFetchState,
+    useAria2c: Boolean = true,
+    aria2cConnections: Int = 8,
     onDismiss: () -> Unit,
     onRetry: (String) -> Unit,
     onDownloadClick: (VideoMetadata, FormatOption) -> Unit
@@ -105,21 +94,23 @@ fun FormatPickerBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = MaterialTheme.colorScheme.background,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(
                 modifier = Modifier
-                    .padding(top = 10.dp, bottom = 4.dp)
-                    .width(40.dp)
+                    .padding(top = 10.dp, bottom = 2.dp)
+                    .width(38.dp)
                     .height(4.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
             )
         }
     ) {
         FormatPickerContent(
             state = state,
+            useAria2c = useAria2c,
+            aria2cConnections = aria2cConnections,
             onDismiss = onDismiss,
             onRetry = onRetry,
             onDownloadClick = onDownloadClick
@@ -130,21 +121,20 @@ fun FormatPickerBottomSheet(
 @Composable
 private fun FormatPickerContent(
     state: FormatFetchState,
+    useAria2c: Boolean,
+    aria2cConnections: Int,
     onDismiss: () -> Unit,
     onRetry: (String) -> Unit,
     onDownloadClick: (VideoMetadata, FormatOption) -> Unit
 ) {
-    var showMoreFormats by remember { mutableStateOf(false) }
     var selectedOption by remember { mutableStateOf<FormatOption?>(null) }
 
     LaunchedEffect(state) {
-        if (state is FormatFetchState.Loaded) {
-            val defaultChoice = state.metadata.quickVideoOptions.lastOrNull()
-                ?: state.metadata.quickVideoOptions.firstOrNull()
-                ?: state.metadata.quickMusicOptions.firstOrNull()
-            if (selectedOption == null) {
-                selectedOption = defaultChoice
-            }
+        if (state is FormatFetchState.Loaded && selectedOption == null) {
+            selectedOption = state.metadata.allVideoOptions.firstOrNull { it.height == 1080 }
+                ?: state.metadata.allVideoOptions.lastOrNull { (it.height ?: 0) <= 1080 }
+                ?: state.metadata.allVideoOptions.firstOrNull()
+                ?: state.metadata.allMusicOptions.firstOrNull()
         }
     }
 
@@ -153,34 +143,17 @@ private fun FormatPickerContent(
             .fillMaxWidth()
             .navigationBarsPadding()
     ) {
-        // Header row
+        // Header row: "Download video as" + circular close X
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+                .padding(start = 20.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (showMoreFormats && state is FormatFetchState.Loaded) {
-                IconButton(
-                    onClick = { showMoreFormats = false },
-                    modifier = Modifier.testTag("picker_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = stringResource(R.string.action_back)
-                    )
-                }
-                Spacer(Modifier.width(4.dp))
-            }
-
             Text(
-                text = if (showMoreFormats) {
-                    stringResource(R.string.picker_title_more)
-                } else {
-                    stringResource(R.string.picker_title_quick)
-                },
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
+                text = stringResource(R.string.picker_title_quick),
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.weight(1f)
             )
 
@@ -188,11 +161,20 @@ private fun FormatPickerContent(
                 onClick = onDismiss,
                 modifier = Modifier.testTag("picker_close_button")
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = stringResource(R.string.action_close),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.action_close),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
 
@@ -213,168 +195,63 @@ private fun FormatPickerContent(
             is FormatFetchState.Loaded -> {
                 val metadata = state.metadata
 
-                // Video preview card header
-                VideoMetaHeader(metadata = metadata)
+                // Video meta preview card
+                VideoMetaCard(metadata = metadata)
 
-                Spacer(Modifier.height(8.dp))
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant
-                )
-
-                // Scrollable options area with animated Level 1 <-> Level 2 switch
-                Box(
+                // Two-column grid sections for Music & Video
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp)
+                        .heightIn(max = 430.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    AnimatedContent(
-                        targetState = showMoreFormats,
-                        transitionSpec = {
-                            if (targetState) {
-                                (slideInHorizontally { it / 3 } + fadeIn(tween(180))) togetherWith
-                                    (slideOutHorizontally { -it / 4 } + fadeOut(tween(150)))
-                            } else {
-                                (slideInHorizontally { -it / 3 } + fadeIn(tween(180))) togetherWith
-                                    (slideOutHorizontally { it / 4 } + fadeOut(tween(150)))
-                            }
-                        },
-                        label = "picker_level_transition"
-                    ) { isExpanded ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (!isExpanded) {
-                                SectionLabel(
-                                    icon = Icons.Rounded.MusicNote,
-                                    label = stringResource(R.string.picker_section_music),
-                                    tint = MaterialTheme.colorScheme.secondary
-                                )
-                                metadata.quickMusicOptions.forEach { option ->
-                                    FormatOptionRow(
-                                        option = option,
-                                        selected = selectedOption?.id == option.id,
-                                        onSelect = { selectedOption = option }
-                                    )
-                                }
+                    PickerSectionHeader(
+                        icon = Icons.Rounded.MusicNote,
+                        title = stringResource(R.string.picker_section_music)
+                    )
 
-                                Spacer(Modifier.height(4.dp))
+                    TwoColumnFormatGrid(
+                        options = metadata.allMusicOptions,
+                        selectedId = selectedOption?.id,
+                        onSelect = { selectedOption = it }
+                    )
 
-                                SectionLabel(
-                                    icon = Icons.Rounded.Videocam,
-                                    label = stringResource(R.string.picker_section_video),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                metadata.quickVideoOptions.forEach { option ->
-                                    FormatOptionRow(
-                                        option = option,
-                                        selected = selectedOption?.id == option.id,
-                                        onSelect = { selectedOption = option }
-                                    )
-                                }
+                    Spacer(Modifier.height(4.dp))
 
-                                Spacer(Modifier.height(4.dp))
+                    PickerSectionHeader(
+                        icon = Icons.Rounded.VideoLibrary,
+                        title = stringResource(R.string.picker_section_video)
+                    )
 
-                                // More formats -> All > row
-                                Surface(
-                                    onClick = { showMoreFormats = true },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("more_formats_row")
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 52.dp)
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(34.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Tune,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Spacer(Modifier.width(12.dp))
-                                        Text(
-                                            text = stringResource(R.string.picker_more_formats),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.picker_all),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                            } else {
-                                SectionLabel(
-                                    icon = Icons.Rounded.MusicNote,
-                                    label = stringResource(R.string.picker_section_music),
-                                    tint = MaterialTheme.colorScheme.secondary
-                                )
-                                metadata.allMusicOptions.forEach { option ->
-                                    FormatOptionRow(
-                                        option = option,
-                                        selected = selectedOption?.id == option.id,
-                                        onSelect = { selectedOption = option }
-                                    )
-                                }
-
-                                Spacer(Modifier.height(6.dp))
-
-                                SectionLabel(
-                                    icon = Icons.Rounded.Videocam,
-                                    label = stringResource(R.string.picker_section_video),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                metadata.allVideoOptions.forEach { option ->
-                                    FormatOptionRow(
-                                        option = option,
-                                        selected = selectedOption?.id == option.id,
-                                        onSelect = { selectedOption = option }
-                                    )
-                                }
-                            }
-
-                            Spacer(Modifier.height(4.dp))
-                        }
-                    }
+                    TwoColumnFormatGrid(
+                        options = metadata.allVideoOptions,
+                        selectedId = selectedOption?.id,
+                        onSelect = { selectedOption = it }
+                    )
                 }
 
-                // Sticky bottom Download CTA
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                // Sticky bottom Cobalt pill button + subtle destination caption
                 val activeChoice = selectedOption
                 val sizeSuffix = activeChoice?.let {
                     val formatted = FormatUtils.formatBytes(it.sizeBytes, it.isEstimatedSize)
                     if (formatted != "—") " • $formatted" else ""
                 }.orEmpty()
 
-                Box(
+                val folderLabel = if (activeChoice?.mediaType == MediaType.AUDIO) {
+                    "Music/SnapFetch"
+                } else {
+                    "Movies/SnapFetch"
+                }
+                val engineLabel = if (useAria2c) "via ${aria2cConnections}x aria2c" else "via multi-fragment"
+
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
                         onClick = {
@@ -383,7 +260,7 @@ private fun FormatPickerContent(
                             }
                         },
                         enabled = activeChoice != null,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = CircleShape,
                         contentPadding = PaddingValues(vertical = 15.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -397,228 +274,282 @@ private fun FormatPickerContent(
                         Icon(
                             imageVector = Icons.Rounded.Download,
                             contentDescription = null,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = "${stringResource(R.string.action_download)}$sizeSuffix",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                         )
                     }
-                }
-            }
-        }
-    }
-}
 
-@Composable
-private fun VideoMetaHeader(metadata: VideoMetadata) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .width(116.dp)
-                .height(66.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-        ) {
-            AsyncImage(
-                model = metadata.thumbnailUrl,
-                contentDescription = metadata.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize()
-            )
-            if (metadata.durationSeconds > 0L) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(5.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color.Black.copy(alpha = 0.78f))
-                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                ) {
                     Text(
-                        text = FormatUtils.formatDuration(metadata.durationSeconds),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White
+                        text = "Downloading to $folderLabel $engineLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
                     )
                 }
             }
         }
-
-        Spacer(Modifier.width(12.dp))
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(
-                text = metadata.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = metadata.channel,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
     }
 }
 
 @Composable
-private fun SectionLabel(
-    icon: ImageVector,
-    label: String,
-    tint: Color
-) {
-    Row(
-        modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(16.dp)
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.titleSmall,
-            color = tint
-        )
-    }
-}
-
-@Composable
-private fun FormatOptionRow(
-    option: FormatOption,
-    selected: Boolean,
-    onSelect: () -> Unit
-) {
-    val isAudio = option.mediaType == MediaType.AUDIO
-    val accent = if (isAudio) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
-    val containerColor = if (selected) {
-        if (isAudio) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-        else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f)
-    }
-    val border = if (selected) BorderStroke(1.5.dp, accent) else BorderStroke(1.dp, Color.Transparent)
-
-    val rowIcon = when {
-        option.audioMode == AudioMode.M4A_FAST -> Icons.Rounded.Bolt
-        isAudio -> Icons.Rounded.GraphicEq
-        (option.height ?: 0) >= 1080 -> Icons.Rounded.HighQuality
-        else -> Icons.Rounded.Videocam
-    }
-
+private fun VideoMetaCard(metadata: VideoMetadata) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = containerColor,
-        border = border,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onSelect)
-            .testTag("format_option_${option.id}")
+            .padding(horizontal = 20.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .padding(start = 12.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+                .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .width(108.dp)
+                    .height(64.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(accent.copy(alpha = if (selected) 0.18f else 0.10f)),
-                contentAlignment = Alignment.Center
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             ) {
-                Icon(
-                    imageVector = rowIcon,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(18.dp)
+                AsyncImage(
+                    model = metadata.thumbnailUrl,
+                    contentDescription = metadata.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize()
                 )
+                if (metadata.durationSeconds > 0L) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(5.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = FormatUtils.formatDuration(metadata.durationSeconds),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.width(12.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = option.label,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (option.is60Fps) {
-                        FormatChip(text = "60fps", color = accent)
-                    }
-                    if (option.isHdr) {
-                        FormatChip(text = "HDR", color = MaterialTheme.colorScheme.tertiary)
-                    }
-                }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
                 Text(
-                    text = option.subtitle,
+                    text = metadata.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = metadata.channel,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-
-            Spacer(Modifier.width(8.dp))
-
-            Text(
-                text = FormatUtils.formatBytes(option.sizeBytes, option.isEstimatedSize),
-                style = MonoDataStyle.copy(
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                ),
-                color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            RadioButton(
-                selected = selected,
-                onClick = onSelect,
-                colors = RadioButtonDefaults.colors(
-                    selectedColor = accent,
-                    unselectedColor = MaterialTheme.colorScheme.outline
-                )
-            )
         }
     }
 }
 
 @Composable
-private fun FormatChip(text: String, color: Color) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(color.copy(alpha = 0.16f))
-            .padding(horizontal = 5.dp, vertical = 1.dp)
+private fun PickerSectionHeader(
+    icon: ImageVector,
+    title: String
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = color
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.secondary,
+            modifier = Modifier.size(18.dp)
         )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+    }
+}
+
+@Composable
+private fun TwoColumnFormatGrid(
+    options: List<FormatOption>,
+    selectedId: String?,
+    onSelect: (FormatOption) -> Unit
+) {
+    val rows = remember(options) { options.chunked(2) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        rows.forEach { pair ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                pair.forEach { option ->
+                    FormatGridCard(
+                        option = option,
+                        selected = option.id == selectedId,
+                        onClick = { onSelect(option) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (pair.size == 1) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FormatGridCard(
+    option: FormatOption,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bgColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val borderColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+    val titleColor = if (selected) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val subtitleColor = if (selected) {
+        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    val titleText = compactFormatTitle(option)
+    val subtitleText = compactFormatSubtitle(option)
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .testTag("format_option_${option.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = titleColor,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = titleText,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitleText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = subtitleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+private fun compactFormatTitle(option: FormatOption): String {
+    if (option.mediaType == MediaType.AUDIO) {
+        return when (option.audioMode) {
+            AudioMode.M4A_FAST -> "M4A"
+            AudioMode.MP3_128 -> "MP3 128K"
+            AudioMode.MP3_192 -> "MP3 192K"
+            AudioMode.MP3_320 -> "MP3 320K"
+            null -> option.ext.uppercase()
+        }
+    }
+    val h = option.height ?: return option.label
+    val tag = when {
+        h >= 4320 -> " 8K"
+        h >= 2160 -> " 4K"
+        h >= 1440 -> " 2K"
+        h >= 1080 -> " FHD"
+        h >= 720 -> " HD"
+        else -> ""
+    }
+    return "${h}p$tag"
+}
+
+private fun compactFormatSubtitle(option: FormatOption): String {
+    val sizeStr = FormatUtils.formatBytes(option.sizeBytes, option.isEstimatedSize)
+    val descriptor = if (option.mediaType == MediaType.AUDIO) {
+        when (option.audioMode) {
+            AudioMode.M4A_FAST -> "Fast"
+            AudioMode.MP3_320 -> "Classic"
+            AudioMode.MP3_192 -> "Balanced"
+            AudioMode.MP3_128 -> null
+            null -> null
+        }
+    } else {
+        val h = option.height ?: 0
+        when {
+            option.isHdr -> "HDR"
+            option.is60Fps -> "60fps"
+            h >= 2160 -> "Ultra HD"
+            h >= 1080 -> "High Quality"
+            h == 720 -> "Clear"
+            h == 480 -> "Fast"
+            h in 1..240 -> "Low"
+            else -> null
+        }
+    }
+    return when {
+        descriptor != null && sizeStr != "—" -> "$descriptor • $sizeStr"
+        descriptor != null -> descriptor
+        sizeStr != "—" -> sizeStr
+        else -> option.ext.uppercase()
     }
 }
 
@@ -626,8 +557,8 @@ private fun FormatChip(text: String, color: Color) {
 private fun LoadingFormatBody(url: String, fallbackThumbnail: String?) {
     val transition = rememberInfiniteTransition(label = "skeleton_pulse")
     val pulse by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.85f,
+        initialValue = 0.45f,
+        targetValue = 0.9f,
         animationSpec = infiniteRepeatable(
             animation = tween(750, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
@@ -638,55 +569,73 @@ private fun LoadingFormatBody(url: String, fallbackThumbnail: String?) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 20.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Row(
                 modifier = Modifier
-                    .width(116.dp)
-                    .height(66.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (!fallbackThumbnail.isNullOrBlank()) {
-                    AsyncImage(
-                        model = fallbackThumbnail,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.matchParentSize()
+                Box(
+                    modifier = Modifier
+                        .width(108.dp)
+                        .height(64.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                ) {
+                    if (!fallbackThumbnail.isNullOrBlank()) {
+                        AsyncImage(
+                            model = fallbackThumbnail,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.matchParentSize()
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.picker_fetching),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = url,
+                        style = MonoDataStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            Spacer(Modifier.width(12.dp))
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.picker_fetching),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = url,
-                    style = MonoDataStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
         }
 
-        repeat(4) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-                    .alpha(pulse)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            )
+        repeat(3) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                repeat(2) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(54.dp)
+                            .alpha(pulse)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(14.dp))
     }
@@ -708,9 +657,9 @@ private fun ErrorFormatBody(
     ) {
         Box(
             modifier = Modifier
-                .size(56.dp)
+                .size(54.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f)),
+                .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -731,6 +680,7 @@ private fun ErrorFormatBody(
             text = message,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis
         )
@@ -751,7 +701,7 @@ private fun ErrorFormatBody(
         ) {
             OutlinedButton(
                 onClick = onDismiss,
-                shape = RoundedCornerShape(14.dp),
+                shape = CircleShape,
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
@@ -760,17 +710,13 @@ private fun ErrorFormatBody(
             }
             Button(
                 onClick = onRetry,
-                shape = RoundedCornerShape(14.dp),
+                shape = CircleShape,
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
                     .testTag("picker_retry_button")
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(stringResource(R.string.action_retry))
             }

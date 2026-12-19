@@ -10,16 +10,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 
 private val DarkColorScheme = darkColorScheme(
-    primary = CoralDark,
-    onPrimary = OnCoralDark,
-    primaryContainer = CoralContainerDark,
-    onPrimaryContainer = OnCoralContainerDark,
-    secondary = TealDark,
-    onSecondary = OnTealDark,
-    secondaryContainer = TealContainerDark,
-    onSecondaryContainer = OnTealContainerDark,
-    tertiary = AmberDark,
-    tertiaryContainer = AmberContainerDark,
+    primary = CobaltDark,
+    onPrimary = OnCobaltDark,
+    primaryContainer = CobaltContainerDark,
+    onPrimaryContainer = OnCobaltContainerDark,
+    secondary = SlateBlueDark,
+    onSecondary = OnSlateBlueDark,
+    secondaryContainer = SlateBlueContainerDark,
+    onSecondaryContainer = OnSlateBlueContainerDark,
+    tertiary = MintDark,
+    tertiaryContainer = MintContainerDark,
     background = DarkBackground,
     onBackground = DarkOnSurface,
     surface = DarkSurface,
@@ -35,16 +35,16 @@ private val DarkColorScheme = darkColorScheme(
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = CoralLight,
-    onPrimary = OnCoralLight,
-    primaryContainer = CoralContainerLight,
-    onPrimaryContainer = OnCoralContainerLight,
-    secondary = TealLight,
-    onSecondary = OnTealLight,
-    secondaryContainer = TealContainerLight,
-    onSecondaryContainer = OnTealContainerLight,
-    tertiary = AmberLight,
-    tertiaryContainer = AmberContainerLight,
+    primary = CobaltLight,
+    onPrimary = OnCobaltLight,
+    primaryContainer = CobaltContainerLight,
+    onPrimaryContainer = OnCobaltContainerLight,
+    secondary = SlateBlueLight,
+    onSecondary = OnSlateBlueLight,
+    secondaryContainer = SlateBlueContainerLight,
+    onSecondaryContainer = OnSlateBlueContainerLight,
+    tertiary = MintLight,
+    tertiaryContainer = MintContainerLight,
     background = LightBackground,
     onBackground = LightOnSurface,
     surface = LightSurface,
@@ -62,7 +62,7 @@ private val LightColorScheme = lightColorScheme(
 val SnapFetchShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(18.dp),
     extraLarge = RoundedCornerShape(26.dp)
 )
 

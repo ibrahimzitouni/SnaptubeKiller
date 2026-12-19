@@ -13,7 +13,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.SnapFetchApp
+import com.example.data.AppSettings
 import com.example.data.UrlExtractor
 import com.example.engine.DownloadQueueManager
 import com.example.engine.FormatExtractor
@@ -39,7 +42,11 @@ class QuickDownloadActivity : ComponentActivity() {
         setContent {
             SnapFetchTheme {
                 val context = LocalContext.current
+                val app = context.applicationContext as SnapFetchApp
                 val scope = rememberCoroutineScope()
+                val settings by app.settingsStore.settingsFlow.collectAsStateWithLifecycle(
+                    initialValue = AppSettings()
+                )
                 val url = incomingUrlState.value
 
                 var fetchState by remember(url) {
@@ -81,6 +88,8 @@ class QuickDownloadActivity : ComponentActivity() {
                 fetchState?.let { currentState ->
                     FormatPickerBottomSheet(
                         state = currentState,
+                        useAria2c = settings.useAria2c,
+                        aria2cConnections = settings.maxConnectionsPerDownload,
                         onDismiss = { finish() },
                         onRetry = { loadFormats(it) },
                         onDownloadClick = { metadata, format ->

@@ -16,49 +16,37 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -71,11 +59,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.HistoryItem
-import com.example.data.UrlExtractor
 import com.example.engine.EngineUpdateResult
 import com.example.ui.DownloadsScreen
 import com.example.ui.DownloadsViewModel
-import com.example.ui.FormatFetchState
 import com.example.ui.FormatPickerBottomSheet
 import com.example.ui.SettingsScreen
 import com.example.ui.theme.SnapFetchTheme
@@ -106,14 +92,13 @@ private fun SnapFetchAppRoot(
     val formatPickerState by viewModel.formatPickerState.collectAsStateWithLifecycle()
     val isUpdatingEngine by viewModel.isUpdatingEngine.collectAsStateWithLifecycle()
     val tempCacheSizeBytes by viewModel.tempCacheSizeBytes.collectAsStateWithLifecycle()
+    val deviceStorage by viewModel.deviceStorage.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    var showPasteDialog by remember { mutableStateOf(false) }
 
-    // Graceful POST_NOTIFICATIONS runtime request on Android 13+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { /* User choice handled gracefully; foreground service runs either way */ }
+    ) { /* Gracefully ignored if denied */ }
 
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -129,9 +114,17 @@ private fun SnapFetchAppRoot(
 
     LaunchedEffect(selectedTab) {
         if (selectedTab == 1) {
-            viewModel.refreshTempCacheSize()
+            viewModel.refreshStorageMetrics()
         }
     }
+
+    val navColors = NavigationBarItemDefaults.colors(
+        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        selectedTextColor = MaterialTheme.colorScheme.onBackground,
+        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        indicatorColor = MaterialTheme.colorScheme.primaryContainer
+    )
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavigationRail = maxWidth >= 600.dp
@@ -142,7 +135,8 @@ private fun SnapFetchAppRoot(
             bottomBar = {
                 if (!useNavigationRail) {
                     NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        tonalElevation = 0.dp
                     ) {
                         NavigationBarItem(
                             selected = selectedTab == 0,
@@ -167,11 +161,7 @@ private fun SnapFetchAppRoot(
                                 }
                             },
                             label = { Text(stringResource(R.string.tab_downloads)) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                            ),
+                            colors = navColors,
                             modifier = Modifier.testTag("nav_tab_downloads")
                         )
                         NavigationBarItem(
@@ -184,11 +174,7 @@ private fun SnapFetchAppRoot(
                                 )
                             },
                             label = { Text(stringResource(R.string.tab_settings)) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                            ),
+                            colors = navColors,
                             modifier = Modifier.testTag("nav_tab_settings")
                         )
                     }
@@ -201,8 +187,15 @@ private fun SnapFetchAppRoot(
                     .padding(innerPadding)
             ) {
                 if (useNavigationRail) {
+                    val railColors = NavigationRailItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        selectedTextColor = MaterialTheme.colorScheme.onBackground,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                    )
                     NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier.fillMaxHeight()
                     ) {
                         Spacer(Modifier.height(16.dp))
@@ -213,7 +206,12 @@ private fun SnapFetchAppRoot(
                                 BadgedBox(
                                     badge = {
                                         if (activeJobs.isNotEmpty()) {
-                                            Badge { Text("${activeJobs.size}") }
+                                            Badge(
+                                                containerColor = MaterialTheme.colorScheme.primary,
+                                                contentColor = MaterialTheme.colorScheme.onPrimary
+                                            ) {
+                                                Text("${activeJobs.size}")
+                                            }
                                         }
                                     }
                                 ) {
@@ -223,7 +221,8 @@ private fun SnapFetchAppRoot(
                                     )
                                 }
                             },
-                            label = { Text(stringResource(R.string.tab_downloads)) }
+                            label = { Text(stringResource(R.string.tab_downloads)) },
+                            colors = railColors
                         )
                         Spacer(Modifier.height(8.dp))
                         NavigationRailItem(
@@ -235,7 +234,8 @@ private fun SnapFetchAppRoot(
                                     contentDescription = stringResource(R.string.tab_settings)
                                 )
                             },
-                            label = { Text(stringResource(R.string.tab_settings)) }
+                            label = { Text(stringResource(R.string.tab_settings)) },
+                            colors = railColors
                         )
                     }
                 }
@@ -255,7 +255,29 @@ private fun SnapFetchAppRoot(
                                 historyFilter = historyFilter,
                                 onSearchQueryChange = viewModel::setSearchQuery,
                                 onHistoryFilterChange = viewModel::setHistoryFilter,
-                                onPasteLinkClick = { showPasteDialog = true },
+                                onSubmitUrl = { rawUrl ->
+                                    val ok = viewModel.openFormatPickerForUrl(rawUrl)
+                                    if (!ok) {
+                                        Toast.makeText(
+                                            context,
+                                            R.string.toast_invalid_url,
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                onRefreshClick = {
+                                    viewModel.refreshStorageMetrics()
+                                    Toast.makeText(context, "Refreshed", Toast.LENGTH_SHORT).show()
+                                },
+                                onClearCacheClick = {
+                                    viewModel.clearTempCache {
+                                        Toast.makeText(
+                                            context,
+                                            R.string.toast_cache_cleared,
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
                                 onPauseJob = viewModel::pauseJob,
                                 onResumeJob = viewModel::resumeJob,
                                 onCancelJob = viewModel::cancelJob,
@@ -279,6 +301,7 @@ private fun SnapFetchAppRoot(
                                 engineState = engineState,
                                 isUpdatingEngine = isUpdatingEngine,
                                 tempCacheSizeBytes = tempCacheSizeBytes,
+                                deviceStorage = deviceStorage,
                                 onCopyPackageName = { pkg ->
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     cm.setPrimaryClip(ClipData.newPlainText("SnapFetch Package", pkg))
@@ -299,7 +322,8 @@ private fun SnapFetchAppRoot(
                                     }
                                 },
                                 onToggleAria2c = viewModel::setUseAria2c,
-                                onSelectConcurrency = viewModel::setMaxConcurrency,
+                                onChangeConnections = viewModel::setMaxConnections,
+                                onChangeConcurrency = viewModel::setMaxConcurrency,
                                 onClearCache = {
                                     viewModel.clearTempCache {
                                         Toast.makeText(
@@ -317,23 +341,11 @@ private fun SnapFetchAppRoot(
         }
     }
 
-    if (showPasteDialog) {
-        PasteUrlDialog(
-            onDismiss = { showPasteDialog = false },
-            onFetch = { rawUrl ->
-                val ok = viewModel.openFormatPickerForUrl(rawUrl)
-                if (ok) {
-                    showPasteDialog = false
-                } else {
-                    Toast.makeText(context, R.string.toast_invalid_url, Toast.LENGTH_SHORT).show()
-                }
-            }
-        )
-    }
-
     formatPickerState?.let { state ->
         FormatPickerBottomSheet(
             state = state,
+            useAria2c = settings.useAria2c,
+            aria2cConnections = settings.maxConnectionsPerDownload,
             onDismiss = viewModel::dismissFormatPicker,
             onRetry = { retryUrl -> viewModel.openFormatPickerForUrl(retryUrl) },
             onDownloadClick = { metadata, format ->
@@ -346,75 +358,6 @@ private fun SnapFetchAppRoot(
             }
         )
     }
-}
-
-@Composable
-private fun PasteUrlDialog(
-    onDismiss: () -> Unit,
-    onFetch: (String) -> Unit
-) {
-    val context = LocalContext.current
-    var text by remember { mutableStateOf("") }
-
-    LaunchedEffect(Unit) {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-        val extracted = UrlExtractor.extractFirstUrl(clipText)
-        if (extracted != null) {
-            text = extracted
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text("Paste Video Link") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Paste a YouTube or supported video URL to pick quality & download.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    placeholder = { Text("https://youtu.be/...") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    trailingIcon = {
-                        IconButton(
-                            onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                                text = UrlExtractor.extractFirstUrl(clip) ?: clip.trim()
-                            }
-                        ) {
-                            Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste from clipboard")
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("paste_url_input")
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onFetch(text) },
-                enabled = text.isNotBlank(),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.testTag("paste_url_fetch_button")
-            ) {
-                Text("Fetch Formats")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        }
-    )
 }
 
 private fun openMediaExternally(context: Context, item: HistoryItem) {

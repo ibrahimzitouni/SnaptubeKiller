@@ -103,6 +103,7 @@ data class HistoryItem(
 
 data class AppSettings(
     val useAria2c: Boolean = true,
+    val maxConnectionsPerDownload: Int = 8,
     val maxConcurrentDownloads: Int = 2,
     val installedYtDlpVersion: String = "Unknown"
 )

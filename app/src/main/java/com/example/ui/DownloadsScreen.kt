@@ -1,5 +1,8 @@
 package com.example.ui
 
+import android.content.ClipboardManager
+import android.content.Context
+import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -7,6 +10,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,12 +32,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -41,15 +49,11 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,7 +65,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -72,11 +76,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -87,7 +96,11 @@ import com.example.data.DownloadStatus
 import com.example.data.FormatUtils
 import com.example.data.HistoryItem
 import com.example.data.MediaType
+import com.example.data.UrlExtractor
 import com.example.ui.theme.MonoDataStyle
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,7 +111,9 @@ fun DownloadsScreen(
     historyFilter: HistoryFilter,
     onSearchQueryChange: (String) -> Unit,
     onHistoryFilterChange: (HistoryFilter) -> Unit,
-    onPasteLinkClick: () -> Unit,
+    onSubmitUrl: (String) -> Unit,
+    onRefreshClick: () -> Unit,
+    onClearCacheClick: () -> Unit,
     onPauseJob: (String) -> Unit,
     onResumeJob: (String) -> Unit,
     onCancelJob: (String) -> Unit,
@@ -109,7 +124,10 @@ fun DownloadsScreen(
     onDeleteItem: (HistoryItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    var urlInput by remember { mutableStateOf("") }
     var searchExpanded by remember { mutableStateOf(false) }
+    var topMenuExpanded by remember { mutableStateOf(false) }
     var showActiveQueueSheet by remember { mutableStateOf(false) }
 
     val filteredHistory = remember(historyItems, searchQuery, historyFilter) {
@@ -128,83 +146,181 @@ fun DownloadsScreen(
         }
     }
 
+    fun triggerPasteOrFetch() {
+        val typed = urlInput.trim()
+        if (typed.isNotEmpty()) {
+            onSubmitUrl(typed)
+            urlInput = ""
+            return
+        }
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+        val extracted = UrlExtractor.extractFirstUrl(clip)
+        if (extracted != null) {
+            onSubmitUrl(extracted)
+            urlInput = ""
+        } else {
+            onSubmitUrl(clip)
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .widthIn(max = 720.dp)
     ) {
-        // Compact Top Bar
+        // Top App Bar: SnapFetch emblem + title on left, Refresh + Overflow on right
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
+                .padding(start = 18.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.primary),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Download,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Spacer(Modifier.width(10.dp))
+            Icon(
+                imageVector = Icons.Rounded.Bolt,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(6.dp))
             Text(
                 text = stringResource(R.string.app_name),
-                style = MaterialTheme.typography.headlineSmall,
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.weight(1f)
             )
 
-            Surface(
-                onClick = onPasteLinkClick,
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("paste_link_button")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Link,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.action_paste_link),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-            }
-
             IconButton(
-                onClick = {
-                    searchExpanded = !searchExpanded
-                    if (!searchExpanded) onSearchQueryChange("")
-                },
-                modifier = Modifier.testTag("toggle_search_button")
+                onClick = onRefreshClick,
+                modifier = Modifier.testTag("refresh_downloads_button")
             ) {
                 Icon(
-                    imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
-                    contentDescription = stringResource(R.string.action_search),
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = "Refresh",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+
+            Box {
+                IconButton(
+                    onClick = { topMenuExpanded = true },
+                    modifier = Modifier.testTag("top_overflow_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "More options",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                DropdownMenu(
+                    expanded = topMenuExpanded,
+                    onDismissRequest = { topMenuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(if (searchExpanded) "Hide Search" else "Search Downloads") },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        onClick = {
+                            topMenuExpanded = false
+                            searchExpanded = !searchExpanded
+                            if (!searchExpanded) onSearchQueryChange("")
+                        }
+                    )
+                    if (activeJobs.isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_pause_all)) },
+                            leadingIcon = { Icon(Icons.Rounded.Pause, contentDescription = null) },
+                            onClick = {
+                                topMenuExpanded = false
+                                onPauseAll()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_resume_all)) },
+                            leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
+                            onClick = {
+                                topMenuExpanded = false
+                                onResumeAll()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_clear_cache)) },
+                        leadingIcon = { Icon(Icons.Rounded.CleaningServices, contentDescription = null) },
+                        onClick = {
+                            topMenuExpanded = false
+                            onClearCacheClick()
+                        }
+                    )
+                }
+            }
         }
 
-        // Expandable Search Field
+        // Inline "Paste YouTube URL..." bar with pill "Paste" button
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 54.dp)
+                    .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    if (urlInput.isEmpty()) {
+                        Text(
+                            text = "Paste YouTube URL…",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Go
+                        ),
+                        keyboardActions = KeyboardActions(onGo = { triggerPasteOrFetch() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("inline_url_input")
+                    )
+                }
+
+                Spacer(Modifier.width(8.dp))
+
+                Surface(
+                    onClick = { triggerPasteOrFetch() },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("paste_link_button")
+                ) {
+                    Text(
+                        text = if (urlInput.isBlank()) "Paste" else "Fetch",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                    )
+                }
+            }
+        }
+
+        // Optional expandable search field
         AnimatedVisibility(
             visible = searchExpanded,
             enter = expandVertically() + fadeIn(),
@@ -213,23 +329,13 @@ fun DownloadsScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onSearchQueryChange,
-                placeholder = { Text("Search title, channel, or format…") },
+                placeholder = { Text("Filter saved downloads…") },
                 singleLine = true,
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { onSearchQueryChange("") }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = stringResource(R.string.action_close),
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.action_close), modifier = Modifier.size(18.dp))
                         }
                     }
                 },
@@ -242,57 +348,39 @@ fun DownloadsScreen(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
                     .testTag("search_downloads_input")
             )
         }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Downloading (N) active section
             if (activeJobs.isNotEmpty()) {
                 item(key = "active_header") {
-                    Surface(
-                        onClick = { showActiveQueueSheet = true },
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color.Transparent,
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("active_queue_header")
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showActiveQueueSheet = true }
+                            .padding(horizontal = 2.dp, vertical = 6.dp)
+                            .testTag("active_queue_header"),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .padding(horizontal = 4.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
-                            Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "${stringResource(R.string.downloads_section_active)} (${activeJobs.size})",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (activeJobs.size > 1) {
                             Text(
-                                text = "${stringResource(R.string.downloads_section_active)} (${activeJobs.size})",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = "Queue",
+                                text = "Manage",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary
-                            )
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -307,55 +395,48 @@ fun DownloadsScreen(
                     )
                 }
 
-                item(key = "section_spacer") {
-                    Spacer(Modifier.height(6.dp))
+                item(key = "active_spacer") {
+                    Spacer(Modifier.height(4.dp))
                 }
             }
 
-            // Completed header & filter chips
+            // Downloaded (N) header with compact inline filter buttons
             if (historyItems.isNotEmpty()) {
                 item(key = "completed_header") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .padding(start = 2.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "${stringResource(R.string.downloads_section_completed)} (${filteredHistory.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onBackground
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.weight(1f)
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FilterChip(
-                                selected = historyFilter == HistoryFilter.ALL,
-                                onClick = { onHistoryFilterChange(HistoryFilter.ALL) },
-                                label = { Text("All") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            )
-                            FilterChip(
-                                selected = historyFilter == HistoryFilter.VIDEO,
-                                onClick = { onHistoryFilterChange(HistoryFilter.VIDEO) },
-                                label = { Text("Video") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            )
-                            FilterChip(
-                                selected = historyFilter == HistoryFilter.AUDIO,
-                                onClick = { onHistoryFilterChange(HistoryFilter.AUDIO) },
-                                label = { Text("Audio") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                            )
-                        }
+
+                        InlineFilterTab(
+                            icon = Icons.Rounded.FilterList,
+                            label = "All",
+                            selected = historyFilter == HistoryFilter.ALL,
+                            onClick = { onHistoryFilterChange(HistoryFilter.ALL) },
+                            testTag = "filter_all"
+                        )
+                        InlineFilterTab(
+                            icon = Icons.Rounded.Slideshow,
+                            label = "Video",
+                            selected = historyFilter == HistoryFilter.VIDEO,
+                            onClick = { onHistoryFilterChange(HistoryFilter.VIDEO) },
+                            testTag = "filter_video"
+                        )
+                        InlineFilterTab(
+                            icon = Icons.Rounded.MusicNote,
+                            label = "Music",
+                            selected = historyFilter == HistoryFilter.AUDIO,
+                            onClick = { onHistoryFilterChange(HistoryFilter.AUDIO) },
+                            testTag = "filter_audio"
+                        )
                     }
                 }
 
@@ -364,11 +445,11 @@ fun DownloadsScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 40.dp),
+                                .padding(vertical = 42.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "No downloads match your filter.",
+                                text = "No downloads match this filter.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -386,13 +467,13 @@ fun DownloadsScreen(
                 }
             } else if (activeJobs.isEmpty()) {
                 item(key = "empty_state") {
-                    EmptyDownloadsState(onPasteLinkClick = onPasteLinkClick)
+                    EmptyDownloadsState(onPasteClick = { triggerPasteOrFetch() })
                 }
             }
         }
     }
 
-    // Active Queue Modal Sheet (opened by tapping "Downloading (N)" header)
+    // Active Queue Bottom Sheet
     if (showActiveQueueSheet && activeJobs.isNotEmpty()) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val hasRunning = activeJobs.any {
@@ -405,7 +486,7 @@ fun DownloadsScreen(
         ModalBottomSheet(
             onDismissRequest = { showActiveQueueSheet = false },
             sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            containerColor = MaterialTheme.colorScheme.background,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
             Column(
@@ -428,7 +509,7 @@ fun DownloadsScreen(
                     if (hasRunning) {
                         OutlinedButton(
                             onClick = onPauseAll,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = CircleShape,
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("pause_all_button")
@@ -440,7 +521,7 @@ fun DownloadsScreen(
                     } else {
                         Button(
                             onClick = onResumeAll,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = CircleShape,
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("resume_all_button")
@@ -451,9 +532,7 @@ fun DownloadsScreen(
                         }
                     }
                 }
-
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
                 activeJobs.forEach { job ->
                     ActiveDownloadCard(
                         job = job,
@@ -468,29 +547,95 @@ fun DownloadsScreen(
 }
 
 @Composable
+private fun InlineFilterTab(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val contentColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Row(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(15.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = contentColor
+        )
+    }
+}
+
+@Composable
 private fun ActiveDownloadCard(
     job: DownloadJob,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit
 ) {
-    val isAudio = job.format.mediaType == MediaType.AUDIO
-    val accent = when (job.status) {
-        DownloadStatus.FAILED -> MaterialTheme.colorScheme.error
-        DownloadStatus.PAUSED -> MaterialTheme.colorScheme.onSurfaceVariant
-        else -> if (isAudio) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
-    }
     val isPausedOrFailed = job.status == DownloadStatus.PAUSED || job.status == DownloadStatus.FAILED
+    val barColor = if (job.status == DownloadStatus.FAILED) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+
     val animatedProgress by animateFloatAsState(
         targetValue = (job.progressPercent / 100f).coerceIn(0f, 1f),
         animationSpec = spring(),
-        label = "download_progress"
+        label = "active_download_progress"
     )
+
+    val telemetryLine = remember(job) {
+        buildList {
+            if (job.status == DownloadStatus.PAUSED) {
+                add("Paused")
+                add("${job.progressPercent.toInt().coerceIn(0, 100)}%")
+            } else if (job.status == DownloadStatus.FAILED) {
+                add("Failed")
+                job.errorMessage?.takeIf { it.isNotBlank() }?.let { add(it) }
+            } else if (job.status == DownloadStatus.PROCESSING || job.status == DownloadStatus.FETCHING) {
+                add(job.stageText)
+            } else {
+                add("${job.progressPercent.toInt().coerceIn(0, 100)}%")
+                if (job.speedText.isNotBlank()) add(job.speedText)
+                val eta = FormatUtils.formatEta(job.etaSeconds)
+                if (eta.isNotBlank()) add("ETA $eta")
+            }
+            val total = FormatUtils.formatBytes(job.totalBytes, job.format.isEstimatedSize && job.downloadedBytes == 0L)
+            val dl = FormatUtils.formatBytes(job.downloadedBytes)
+            if (job.downloadedBytes > 0L && total != "—") {
+                add("$dl / $total")
+            } else if (total != "—") {
+                add(total)
+            }
+        }.joinToString(" • ")
+    }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 1.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("active_job_card_${job.id}")
@@ -499,73 +644,30 @@ private fun ActiveDownloadCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
+                AsyncImage(
+                    model = job.thumbnailUrl,
+                    contentDescription = job.title,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .width(86.dp)
-                        .height(50.dp)
+                        .width(74.dp)
+                        .height(62.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                ) {
-                    AsyncImage(
-                        model = job.thumbnailUrl,
-                        contentDescription = job.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.matchParentSize()
-                    )
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(3.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(Color.Black.copy(alpha = 0.78f))
-                            .padding(horizontal = 4.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            text = if (isAudio) job.format.ext.uppercase() else "${job.format.height ?: ""}p".ifBlank { "MP4" },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White
-                        )
-                    }
-                }
+                )
 
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(12.dp))
 
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = job.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = buildString {
-                            append(job.stageText)
-                            if (job.speedText.isNotBlank()) append(" • ${job.speedText}")
-                            val eta = FormatUtils.formatEta(job.etaSeconds)
-                            if (eta.isNotBlank() && !isPausedOrFailed) append(" • $eta left")
-                        },
-                        style = MonoDataStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
-                        color = accent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (job.status == DownloadStatus.FAILED && !job.errorMessage.isNullOrBlank()) {
-                        Text(
-                            text = job.errorMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+                Text(
+                    text = job.title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
 
                 IconButton(
                     onClick = if (isPausedOrFailed) onResume else onPause,
@@ -582,7 +684,11 @@ private fun ActiveDownloadCard(
                             DownloadStatus.PAUSED -> stringResource(R.string.action_resume)
                             else -> stringResource(R.string.action_pause)
                         },
-                        tint = accent
+                        tint = if (job.status == DownloadStatus.FAILED) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                 }
 
@@ -602,9 +708,9 @@ private fun ActiveDownloadCard(
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(5.dp)
+                        .height(6.dp)
                         .clip(RoundedCornerShape(3.dp)),
-                    color = accent,
+                    color = barColor,
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     strokeCap = StrokeCap.Round
                 )
@@ -613,34 +719,25 @@ private fun ActiveDownloadCard(
                     progress = { animatedProgress },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(5.dp)
+                        .height(6.dp)
                         .clip(RoundedCornerShape(3.dp)),
-                    color = accent,
+                    color = barColor,
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     strokeCap = StrokeCap.Round
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                val dl = FormatUtils.formatBytes(job.downloadedBytes)
-                val total = FormatUtils.formatBytes(job.totalBytes, job.format.isEstimatedSize && job.downloadedBytes == 0L)
-                Text(
-                    text = if (job.downloadedBytes > 0L) "$dl / $total" else total,
-                    style = MonoDataStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = String.format(java.util.Locale.US, "%.1f%%", job.progressPercent.coerceIn(0f, 100f)),
-                    style = MonoDataStyle.copy(
-                        fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = accent
-                )
-            }
+            Text(
+                text = telemetryLine,
+                style = MonoDataStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                color = if (job.status == DownloadStatus.FAILED) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -653,12 +750,22 @@ private fun CompletedDownloadCard(
     onDelete: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val isAudio = item.mediaType == MediaType.AUDIO
-    val badgeColor = if (isAudio) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+
+    val badgeText = buildString {
+        append(item.formatLabel)
+        val sizeStr = FormatUtils.formatBytes(item.fileSizeBytes)
+        if (sizeStr != "—") append(" • $sizeStr")
+    }
+
+    val metaLine = remember(item.completedAtMillis, item.durationSeconds) {
+        val dateLabel = formatRelativeDate(item.completedAtMillis)
+        if (item.durationSeconds > 0L) "$dateLabel • ${FormatUtils.formatDuration(item.durationSeconds)}" else dateLabel
+    }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
@@ -668,13 +775,13 @@ private fun CompletedDownloadCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                .padding(start = 10.dp, end = 2.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .width(104.dp)
-                    .height(60.dp)
+                    .width(78.dp)
+                    .height(62.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             ) {
@@ -700,21 +807,6 @@ private fun CompletedDownloadCard(
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isAudio) Icons.Rounded.MusicNote else Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
             }
 
             Spacer(Modifier.width(12.dp))
@@ -725,86 +817,115 @@ private fun CompletedDownloadCard(
             ) {
                 Text(
                     text = item.title,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(badgeColor.copy(alpha = 0.14f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = item.formatLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = badgeColor
-                        )
-                    }
                     Text(
-                        text = FormatUtils.formatBytes(item.fileSizeBytes),
-                        style = MonoDataStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = MaterialTheme.typography.bodySmall.fontSize
+                        ),
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                     )
                 }
+
+                Text(
+                    text = metaLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
-            Box {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier.testTag("history_menu_${item.id}")
+                    onClick = onPlay,
+                    modifier = Modifier.testTag("play_item_${item.id}")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "More options",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = stringResource(R.string.action_play),
+                        tint = MaterialTheme.colorScheme.secondary
                     )
                 }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.action_play)) },
-                        leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
-                        onClick = {
-                            menuExpanded = false
-                            onPlay()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.action_share)) },
-                        leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
-                        onClick = {
-                            menuExpanded = false
-                            onShare()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = stringResource(R.string.action_delete),
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Rounded.DeleteOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onDelete()
-                        }
-                    )
+
+                Box {
+                    IconButton(
+                        onClick = onShare,
+                        modifier = Modifier.testTag("share_item_${item.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = stringResource(R.string.action_share),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.testTag("history_menu_${item.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "More options",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_play)) },
+                            leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onPlay()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_share)) },
+                            leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onShare()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.action_delete),
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -812,32 +933,32 @@ private fun CompletedDownloadCard(
 }
 
 @Composable
-private fun EmptyDownloadsState(onPasteLinkClick: () -> Unit) {
+private fun EmptyDownloadsState(onPasteClick: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 72.dp),
+            .padding(horizontal = 24.dp, vertical = 68.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(84.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)),
+                .size(72.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Rounded.Download,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(40.dp)
+                modifier = Modifier.size(34.dp)
             )
         }
 
         Text(
             text = stringResource(R.string.downloads_empty_title),
-            style = MaterialTheme.typography.headlineSmall,
+            style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center
         )
@@ -852,43 +973,21 @@ private fun EmptyDownloadsState(onPasteLinkClick: () -> Unit) {
         Spacer(Modifier.height(4.dp))
 
         Button(
-            onClick = onPasteLinkClick,
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
-            ),
+            onClick = onPasteClick,
+            shape = CircleShape,
             modifier = Modifier
-                .heightIn(min = 50.dp)
+                .heightIn(min = 48.dp)
                 .testTag("empty_paste_link_button")
         ) {
-            Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.action_paste_link))
+            Text("Paste from clipboard")
         }
+    }
+}
 
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            modifier = Modifier.padding(top = 12.dp)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Speed,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = "Zero ads • Multi-thread aria2c • Background queue",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
+private fun formatRelativeDate(timeMillis: Long): String {
+    return when {
+        DateUtils.isToday(timeMillis) -> "Today"
+        DateUtils.isToday(timeMillis + DateUtils.DAY_IN_MILLIS) -> "Yesterday"
+        else -> SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(timeMillis))
     }
 }

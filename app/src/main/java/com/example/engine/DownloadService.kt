@@ -181,7 +181,11 @@ class DownloadService : Service() {
                 pausedByUser.remove(job.id)
                 cancelledByUser.remove(job.id)
                 val task = serviceScope.launch {
-                    executeJob(job, settings.useAria2c)
+                    executeJob(
+                        initialJob = job,
+                        useAria2cSetting = settings.useAria2c,
+                        aria2cConnections = settings.maxConnectionsPerDownload
+                    )
                 }
                 activeTasks[job.id] = task
             }
@@ -189,7 +193,11 @@ class DownloadService : Service() {
         }
     }
 
-    private suspend fun executeJob(initialJob: DownloadJob, useAria2cSetting: Boolean) {
+    private suspend fun executeJob(
+        initialJob: DownloadJob,
+        useAria2cSetting: Boolean,
+        aria2cConnections: Int
+    ) {
         val jobId = initialJob.id
         val jobDir = DownloadQueueManager.getJobCacheDir(this, jobId)
         if (!jobDir.exists()) jobDir.mkdirs()
@@ -216,7 +224,7 @@ class DownloadService : Service() {
             // Attempt 1: aria2c (if enabled & ready)
             if (canUseAria2c) {
                 val res = runCatching {
-                    runYtDlpDownload(initialJob, jobDir, useAria2c = true)
+                    runYtDlpDownload(initialJob, jobDir, useAria2c = true, aria2cConnections = aria2cConnections)
                 }
                 if (res.isSuccess) {
                     succeeded = true
@@ -239,7 +247,7 @@ class DownloadService : Service() {
             // Attempt 2: built-in yt-dlp concurrent fragments fallback
             if (!succeeded) {
                 val res = runCatching {
-                    runYtDlpDownload(initialJob, jobDir, useAria2c = false)
+                    runYtDlpDownload(initialJob, jobDir, useAria2c = false, aria2cConnections = aria2cConnections)
                 }
                 if (res.isSuccess) {
                     succeeded = true
@@ -322,12 +330,18 @@ class DownloadService : Service() {
         }
     }
 
-    private fun runYtDlpDownload(job: DownloadJob, jobDir: File, useAria2c: Boolean) {
+    private fun runYtDlpDownload(
+        job: DownloadJob,
+        jobDir: File,
+        useAria2c: Boolean,
+        aria2cConnections: Int
+    ) {
         val safeTitle = FormatUtils.sanitizeFilename(job.title)
         val outputTemplate = File(jobDir, "$safeTitle.%(ext)s").absolutePath
         val isAudioMp3 = job.format.mediaType == MediaType.AUDIO &&
             job.format.audioMode != AudioMode.M4A_FAST
 
+        val clampedConn = aria2cConnections.coerceIn(1, 16)
         val request = YoutubeDLRequest(job.url).apply {
             addOption("--no-mtime")
             addOption("--newline")
@@ -342,7 +356,7 @@ class DownloadService : Service() {
 
             if (useAria2c) {
                 addOption("--downloader", "aria2c")
-                addOption("--downloader-args", "aria2c:-x 8 -s 8 -k 1M --file-allocation=none")
+                addOption("--downloader-args", "aria2c:-x $clampedConn -s $clampedConn -k 1M --file-allocation=none")
             } else {
                 addOption("--concurrent-fragments", "4")
             }
@@ -423,7 +437,15 @@ class DownloadService : Service() {
         return when (job.format.mediaType) {
             MediaType.VIDEO -> {
                 val h = job.format.height
-                if (h != null) "${h}p MP4" else "MP4"
+                when {
+                    h == null -> "MP4"
+                    h >= 4320 -> "4320p 8K"
+                    h >= 2160 -> "2160p 4K"
+                    h >= 1440 -> "1440p 2K"
+                    h >= 1080 -> "1080p FHD"
+                    h >= 720 -> "720p HD"
+                    else -> "${h}p"
+                }
             }
             MediaType.AUDIO -> when (job.format.audioMode) {
                 AudioMode.M4A_FAST -> "M4A"
