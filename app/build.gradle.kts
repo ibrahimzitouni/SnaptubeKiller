@@ -74,8 +74,9 @@ android {
   }
 
   compileOptions {
-    sourceCompatibility = JavaVersion.VERSION_11
-    targetCompatibility = JavaVersion.VERSION_11
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+    isCoreLibraryDesugaringEnabled = true
   }
   buildFeatures {
     compose = true
@@ -134,11 +135,15 @@ dependencies {
   implementation(libs.kotlinx.serialization.json)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
-  // implementation(libs.okhttp)
+  implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
 
-  // Core download engine (Maven Central)
+  // Native YouTube turbo extraction + NIO desugaring
+  coreLibraryDesugaring(libs.desugar.jdk.libs.nio)
+  implementation(libs.newpipe.extractor)
+
+  // Core download engine (Maven Central — MP3 & non-YouTube fallback)
   implementation(libs.youtubedl.library)
   implementation(libs.youtubedl.ffmpeg)
   implementation(libs.youtubedl.aria2c)

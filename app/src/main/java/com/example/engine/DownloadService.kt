@@ -21,6 +21,7 @@ import com.example.SnapFetchApp
 import com.example.data.AudioMode
 import com.example.data.DownloadJob
 import com.example.data.DownloadStatus
+import com.example.data.FormatOption
 import com.example.data.FormatUtils
 import com.example.data.HistoryItem
 import com.example.data.MediaStoreSaver
@@ -37,7 +38,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 
 class DownloadService : Service() {
 
@@ -114,8 +117,7 @@ class DownloadService : Service() {
         DownloadQueueManager.jobs.value.forEach { job ->
             if (job.status == DownloadStatus.QUEUED ||
                 job.status == DownloadStatus.FETCHING ||
-                job.status == DownloadStatus.DOWNLOADING ||
-                job.status == DownloadStatus.PROCESSING
+                job.status == DownloadStatus.DOWNLOADING
             ) {
                 pausedByUser.add(job.id)
                 DownloadQueueManager.updateJob(job.id) {
@@ -143,6 +145,10 @@ class DownloadService : Service() {
     }
 
     private fun pauseJob(jobId: String) {
+        val current = DownloadQueueManager.getJob(jobId)
+        // Protect merging / converting / saving from accidental pause
+        if (current?.status == DownloadStatus.PROCESSING) return
+
         pausedByUser.add(jobId)
         activeTasks.remove(jobId)?.cancel()
         destroyProcessSafely(jobId)
@@ -184,7 +190,7 @@ class DownloadService : Service() {
                     executeJob(
                         initialJob = job,
                         useAria2cSetting = settings.useAria2c,
-                        aria2cConnections = settings.maxConnectionsPerDownload
+                        maxConnections = settings.maxConnectionsPerDownload
                     )
                 }
                 activeTasks[job.id] = task
@@ -196,78 +202,77 @@ class DownloadService : Service() {
     private suspend fun executeJob(
         initialJob: DownloadJob,
         useAria2cSetting: Boolean,
-        aria2cConnections: Int
+        maxConnections: Int
     ) {
         val jobId = initialJob.id
         val jobDir = DownloadQueueManager.getJobCacheDir(this, jobId)
         if (!jobDir.exists()) jobDir.mkdirs()
 
         try {
-            DownloadQueueManager.updateJob(jobId) {
-                it.copy(
-                    status = DownloadStatus.FETCHING,
-                    stageText = "Fetching stream…",
-                    errorMessage = null
+            var activeFormat = initialJob.format
+            var outputFile: File? = null
+            val hasDirectUrls = !activeFormat.videoStreamUrl.isNullOrBlank() ||
+                !activeFormat.audioStreamUrl.isNullOrBlank()
+
+            // =========================================================================
+            // FAST PATH: Native OkHttp 2MB chunked downloader + MediaMuxer / libffmpeg
+            // Starts moving bytes in < 0.3s with ZERO Python boot & zero re-extraction!
+            // =========================================================================
+            if (hasDirectUrls) {
+                val effectiveConnections = if (useAria2cSetting) maxConnections.coerceIn(1, 12) else 1
+                var refreshedOnce = false
+
+                while (outputFile == null) {
+                    if (pausedByUser.contains(jobId) || cancelledByUser.contains(jobId)) return
+                    try {
+                        outputFile = executeNativeFastPath(
+                            job = initialJob.copy(format = activeFormat),
+                            jobDir = jobDir,
+                            maxConnections = effectiveConnections
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (expired: StreamExpiredException) {
+                        if (refreshedOnce) throw expired
+                        refreshedOnce = true
+                        Log.i(TAG, "Stream URL expired for $jobId; refreshing via FormatExtractor")
+                        DownloadQueueManager.updateJob(jobId) {
+                            it.copy(
+                                status = DownloadStatus.FETCHING,
+                                stageText = "Refreshing link…",
+                                speedText = ""
+                            )
+                        }
+                        val refreshedMeta = FormatExtractor.fetchMetadata(this, initialJob.url).getOrThrow()
+                        val matched = matchFormat(refreshedMeta.allMusicOptions + refreshedMeta.allVideoOptions, activeFormat)
+                            ?: throw expired
+                        activeFormat = matched
+                        DownloadQueueManager.updateJob(jobId) { it.copy(format = matched) }
+                    } catch (nativeErr: Throwable) {
+                        if (pausedByUser.contains(jobId) || cancelledByUser.contains(jobId)) return
+                        Log.w(TAG, "Native fast path failed; falling back to yt-dlp", nativeErr)
+                        break
+                    }
+                }
+            }
+
+            if (pausedByUser.contains(jobId) || cancelledByUser.contains(jobId)) return
+
+            // =========================================================================
+            // FALLBACK PATH: Fixed yt-dlp (libaria2c.so + --summary-interval=1)
+            // =========================================================================
+            if (outputFile == null) {
+                outputFile = executeYtDlpFallback(
+                    job = initialJob.copy(format = activeFormat),
+                    jobDir = jobDir,
+                    useAria2cSetting = useAria2cSetting,
+                    aria2cConnections = maxConnections
                 )
             }
-            updateNotification()
 
-            val initState = YtDlpInitializer.ensureInitialized(this)
-            if (initState is EngineInitState.Failed) {
-                throw IllegalStateException(initState.message)
-            }
+            if (pausedByUser.contains(jobId) || cancelledByUser.contains(jobId)) return
 
-            val canUseAria2c = useAria2cSetting && YtDlpInitializer.isAria2cAvailable
-            var succeeded = false
-            var lastError: Throwable? = null
-
-            // Attempt 1: aria2c (if enabled & ready)
-            if (canUseAria2c) {
-                val res = runCatching {
-                    runYtDlpDownload(initialJob, jobDir, useAria2c = true, aria2cConnections = aria2cConnections)
-                }
-                if (res.isSuccess) {
-                    succeeded = true
-                } else {
-                    lastError = res.exceptionOrNull()
-                    if (pausedByUser.contains(jobId) || cancelledByUser.contains(jobId)) {
-                        return
-                    }
-                    Log.w(TAG, "aria2c download failed; falling back to concurrent fragments", lastError)
-                    DownloadQueueManager.updateJob(jobId) {
-                        it.copy(
-                            status = DownloadStatus.DOWNLOADING,
-                            stageText = "Retrying fast engine…",
-                            speedText = ""
-                        )
-                    }
-                }
-            }
-
-            // Attempt 2: built-in yt-dlp concurrent fragments fallback
-            if (!succeeded) {
-                val res = runCatching {
-                    runYtDlpDownload(initialJob, jobDir, useAria2c = false, aria2cConnections = aria2cConnections)
-                }
-                if (res.isSuccess) {
-                    succeeded = true
-                } else {
-                    lastError = res.exceptionOrNull()
-                }
-            }
-
-            if (pausedByUser.contains(jobId) || cancelledByUser.contains(jobId)) {
-                return
-            }
-
-            if (!succeeded) {
-                throw (lastError ?: IllegalStateException("Download failed"))
-            }
-
-            // Locate completed media file inside jobDir
-            val outputFile = findCompletedOutputFile(jobDir)
-                ?: throw IllegalStateException("Output file not found after download")
-
+            // Save to public storage via zero-permission MediaStore
             DownloadQueueManager.updateJob(jobId) {
                 it.copy(
                     status = DownloadStatus.PROCESSING,
@@ -283,8 +288,8 @@ class DownloadService : Service() {
                 context = this,
                 sourceFile = outputFile,
                 displayTitle = initialJob.title,
-                mediaType = initialJob.format.mediaType,
-                preferredExt = initialJob.format.ext
+                mediaType = activeFormat.mediaType,
+                preferredExt = activeFormat.ext
             )
 
             val historyItem = HistoryItem(
@@ -296,10 +301,10 @@ class DownloadService : Service() {
                 mediaStoreUri = saved.uri.toString(),
                 fileSizeBytes = saved.sizeBytes,
                 durationSeconds = initialJob.durationSeconds,
-                formatLabel = buildHistoryFormatBadge(initialJob),
+                formatLabel = buildHistoryFormatBadge(activeFormat),
                 ext = saved.ext,
                 mimeType = saved.mimeType,
-                mediaType = initialJob.format.mediaType
+                mediaType = activeFormat.mediaType
             )
 
             (application as SnapFetchApp).historyStore.addItem(historyItem)
@@ -309,9 +314,7 @@ class DownloadService : Service() {
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Throwable) {
-            if (pausedByUser.contains(jobId) || cancelledByUser.contains(jobId)) {
-                return
-            }
+            if (pausedByUser.contains(jobId) || cancelledByUser.contains(jobId)) return
             Log.e(TAG, "Download job failed: $jobId", e)
             DownloadQueueManager.updateJob(jobId) {
                 it.copy(
@@ -330,6 +333,273 @@ class DownloadService : Service() {
         }
     }
 
+    private suspend fun executeNativeFastPath(
+        job: DownloadJob,
+        jobDir: File,
+        maxConnections: Int
+    ): File {
+        val jobId = job.id
+        val fmt = job.format
+        val safeTitle = FormatUtils.sanitizeFilename(job.title)
+
+        return when (fmt.mediaType) {
+            MediaType.AUDIO -> {
+                val audioUrl = fmt.audioStreamUrl
+                    ?: throw IllegalStateException("Missing direct audio URL")
+                val rawAudioExt = if (fmt.audioMode == AudioMode.M4A_FAST) fmt.ext else "m4a"
+                val rawAudioFile = File(jobDir, "${safeTitle}_audio.$rawAudioExt")
+
+                val needsMp3 = fmt.audioMode != AudioMode.M4A_FAST
+                val downloadCapPercent = if (needsMp3) 85f else 96f
+
+                FastChunkDownloader.download(
+                    url = audioUrl,
+                    targetFile = rawAudioFile,
+                    stateDir = jobDir,
+                    streamTag = "audio",
+                    knownSizeBytes = fmt.audioSizeBytes,
+                    maxConnections = maxConnections,
+                    onProgress = { progress ->
+                        val ratio = if (progress.totalBytes > 0L) {
+                            (progress.downloadedBytes.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        DownloadQueueManager.updateJob(jobId) { current ->
+                            current.copy(
+                                status = DownloadStatus.DOWNLOADING,
+                                progressPercent = ratio * downloadCapPercent,
+                                downloadedBytes = progress.downloadedBytes,
+                                totalBytes = if (progress.totalBytes > 0L) progress.totalBytes else current.totalBytes,
+                                speedText = formatSpeed(progress.bytesPerSecond),
+                                etaSeconds = progress.etaSeconds,
+                                stageText = "Downloading audio…"
+                            )
+                        }
+                        updateNotificationThrottled()
+                    }
+                )
+
+                if (!needsMp3) {
+                    rawAudioFile
+                } else {
+                    DownloadQueueManager.updateJob(jobId) {
+                        it.copy(
+                            status = DownloadStatus.PROCESSING,
+                            progressPercent = 90f,
+                            speedText = "",
+                            etaSeconds = null,
+                            stageText = "Converting to MP3…"
+                        )
+                    }
+                    updateNotification()
+
+                    val mp3Out = File(jobDir, "$safeTitle.mp3")
+                    val bitrate = fmt.targetBitrateKbps ?: 320
+                    BundledFfmpegRunner.convertAudioToMp3(
+                        context = this,
+                        jobId = jobId,
+                        inputAudioFile = rawAudioFile,
+                        outputMp3File = mp3Out,
+                        bitrateKbps = bitrate
+                    ).getOrThrow()
+                }
+            }
+
+            MediaType.VIDEO -> {
+                val videoUrl = fmt.videoStreamUrl
+                    ?: throw IllegalStateException("Missing direct video URL")
+                val audioUrl = fmt.audioStreamUrl
+
+                if (audioUrl.isNullOrBlank()) {
+                    // Muxed single-stream video
+                    val singleOut = File(jobDir, "$safeTitle.${fmt.ext}")
+                    FastChunkDownloader.download(
+                        url = videoUrl,
+                        targetFile = singleOut,
+                        stateDir = jobDir,
+                        streamTag = "video_muxed",
+                        knownSizeBytes = fmt.videoSizeBytes.takeIf { it > 0L } ?: fmt.sizeBytes,
+                        maxConnections = maxConnections,
+                        onProgress = { progress ->
+                            val ratio = if (progress.totalBytes > 0L) {
+                                (progress.downloadedBytes.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 1f)
+                            } else 0f
+                            DownloadQueueManager.updateJob(jobId) { current ->
+                                current.copy(
+                                    status = DownloadStatus.DOWNLOADING,
+                                    progressPercent = ratio * 96f,
+                                    downloadedBytes = progress.downloadedBytes,
+                                    totalBytes = if (progress.totalBytes > 0L) progress.totalBytes else current.totalBytes,
+                                    speedText = formatSpeed(progress.bytesPerSecond),
+                                    etaSeconds = progress.etaSeconds,
+                                    stageText = "Downloading video…"
+                                )
+                            }
+                            updateNotificationThrottled()
+                        }
+                    )
+                    singleOut
+                } else {
+                    // DASH video + audio (monotonic progress: video 0->82%, audio 82->94%, merge 94->98%)
+                    val videoPart = File(jobDir, "${safeTitle}_video.${fmt.ext}")
+                    val audioPart = File(jobDir, "${safeTitle}_audio.m4a")
+                    val combinedTotal = (fmt.videoSizeBytes + fmt.audioSizeBytes).coerceAtLeast(fmt.sizeBytes)
+
+                    FastChunkDownloader.download(
+                        url = videoUrl,
+                        targetFile = videoPart,
+                        stateDir = jobDir,
+                        streamTag = "video",
+                        knownSizeBytes = fmt.videoSizeBytes,
+                        maxConnections = maxConnections,
+                        onProgress = { progress ->
+                            val ratio = if (progress.totalBytes > 0L) {
+                                (progress.downloadedBytes.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 1f)
+                            } else 0f
+                            DownloadQueueManager.updateJob(jobId) { current ->
+                                current.copy(
+                                    status = DownloadStatus.DOWNLOADING,
+                                    progressPercent = ratio * 82f,
+                                    downloadedBytes = progress.downloadedBytes,
+                                    totalBytes = combinedTotal.takeIf { it > 0L } ?: progress.totalBytes,
+                                    speedText = formatSpeed(progress.bytesPerSecond),
+                                    etaSeconds = progress.etaSeconds,
+                                    stageText = "Downloading video…"
+                                )
+                            }
+                            updateNotificationThrottled()
+                        }
+                    )
+
+                    val videoActualSize = videoPart.length().takeIf { it > 0L } ?: fmt.videoSizeBytes
+
+                    FastChunkDownloader.download(
+                        url = audioUrl,
+                        targetFile = audioPart,
+                        stateDir = jobDir,
+                        streamTag = "audio",
+                        knownSizeBytes = fmt.audioSizeBytes,
+                        maxConnections = maxConnections,
+                        onProgress = { progress ->
+                            val ratio = if (progress.totalBytes > 0L) {
+                                (progress.downloadedBytes.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 1f)
+                            } else 0f
+                            val overallBytes = videoActualSize + progress.downloadedBytes
+                            val overallTotal = videoActualSize + progress.totalBytes
+                            DownloadQueueManager.updateJob(jobId) { current ->
+                                current.copy(
+                                    status = DownloadStatus.DOWNLOADING,
+                                    progressPercent = 82f + (ratio * 12f),
+                                    downloadedBytes = overallBytes,
+                                    totalBytes = overallTotal,
+                                    speedText = formatSpeed(progress.bytesPerSecond),
+                                    etaSeconds = progress.etaSeconds,
+                                    stageText = "Downloading audio…"
+                                )
+                            }
+                            updateNotificationThrottled()
+                        }
+                    )
+
+                    DownloadQueueManager.updateJob(jobId) {
+                        it.copy(
+                            status = DownloadStatus.PROCESSING,
+                            progressPercent = 95f,
+                            speedText = "",
+                            etaSeconds = null,
+                            stageText = "Merging video & audio…"
+                        )
+                    }
+                    updateNotification()
+
+                    val mergedOut = File(jobDir, "$safeTitle.mp4")
+
+                    // Primary: sub-second native Android MediaMuxer
+                    val nativeMux = FastMp4Muxer.mux(videoPart, audioPart, mergedOut)
+                    if (nativeMux.isSuccess) {
+                        return nativeMux.getOrThrow()
+                    }
+
+                    // Fallback: bundled libffmpeg.so stream copy (for VP9/AV1/WebM/Opus)
+                    Log.w(TAG, "Native MediaMuxer failed; trying bundled FFmpeg -c copy", nativeMux.exceptionOrNull())
+                    BundledFfmpegRunner.muxCopyToMp4(
+                        context = this,
+                        jobId = jobId,
+                        videoFile = videoPart,
+                        audioFile = audioPart,
+                        outputFile = mergedOut
+                    ).getOrThrow()
+                }
+            }
+        }
+    }
+
+    private suspend fun executeYtDlpFallback(
+        job: DownloadJob,
+        jobDir: File,
+        useAria2cSetting: Boolean,
+        aria2cConnections: Int
+    ): File {
+        val jobId = job.id
+        DownloadQueueManager.updateJob(jobId) {
+            it.copy(
+                status = DownloadStatus.FETCHING,
+                stageText = "Fetching stream…",
+                errorMessage = null
+            )
+        }
+        updateNotification()
+
+        val initState = YtDlpInitializer.ensureInitialized(this)
+        if (initState is EngineInitState.Failed) {
+            throw IllegalStateException(initState.message)
+        }
+
+        val canUseAria2c = useAria2cSetting && YtDlpInitializer.isAria2cAvailable
+        var succeeded = false
+        var lastError: Throwable? = null
+
+        if (canUseAria2c) {
+            val res = runCatching {
+                runYtDlpDownload(job, jobDir, useAria2c = true, aria2cConnections = aria2cConnections)
+            }
+            if (res.isSuccess) {
+                succeeded = true
+            } else {
+                lastError = res.exceptionOrNull()
+                if (pausedByUser.contains(jobId) || cancelledByUser.contains(jobId)) {
+                    throw CancellationException("Paused or cancelled")
+                }
+                Log.w(TAG, "libaria2c.so failed; cleaning .aria2 partials before fallback", lastError)
+                cleanAria2Partials(jobDir)
+                DownloadQueueManager.updateJob(jobId) {
+                    it.copy(
+                        status = DownloadStatus.DOWNLOADING,
+                        stageText = "Retrying fallback engine…",
+                        speedText = ""
+                    )
+                }
+            }
+        }
+
+        if (!succeeded) {
+            val res = runCatching {
+                runYtDlpDownload(job, jobDir, useAria2c = false, aria2cConnections = aria2cConnections)
+            }
+            if (res.isSuccess) {
+                succeeded = true
+            } else {
+                lastError = res.exceptionOrNull()
+            }
+        }
+
+        if (!succeeded) {
+            throw (lastError ?: IllegalStateException("Download failed"))
+        }
+
+        return findCompletedOutputFile(jobDir)
+            ?: throw IllegalStateException("Output file not found after download")
+    }
+
     private fun runYtDlpDownload(
         job: DownloadJob,
         jobDir: File,
@@ -340,12 +610,13 @@ class DownloadService : Service() {
         val outputTemplate = File(jobDir, "$safeTitle.%(ext)s").absolutePath
         val isAudioMp3 = job.format.mediaType == MediaType.AUDIO &&
             job.format.audioMode != AudioMode.M4A_FAST
+        val isDashVideo = job.format.mediaType == MediaType.VIDEO
 
         val clampedConn = aria2cConnections.coerceIn(1, 16)
         val request = YoutubeDLRequest(job.url).apply {
             addOption("--no-mtime")
             addOption("--newline")
-            addOption("-c") // --continue for seamless resume using .part files
+            addOption("-c")
             addOption("--retries", "5")
             addOption("--fragment-retries", "5")
             addOption("-o", outputTemplate)
@@ -355,8 +626,12 @@ class DownloadService : Service() {
             }
 
             if (useAria2c) {
-                addOption("--downloader", "aria2c")
-                addOption("--downloader-args", "aria2c:-x $clampedConn -s $clampedConn -k 1M --file-allocation=none")
+                // CRITICAL FIX: Android packaged binary name is libaria2c.so, not aria2c
+                addOption("--downloader", "libaria2c.so")
+                addOption(
+                    "--downloader-args",
+                    "aria2c:-x $clampedConn -s $clampedConn -k 1M --file-allocation=none --summary-interval=1"
+                )
             } else {
                 addOption("--concurrent-fragments", "4")
             }
@@ -393,23 +668,37 @@ class DownloadService : Service() {
             }
         }
 
+        // Track stream index so DASH video maps 0->82% and audio maps 82->94% without jumping back to 0%
+        var streamIndex = 0
         YoutubeDL.getInstance().execute(request, job.id) { progress, etaInSeconds, line ->
             if (pausedByUser.contains(job.id) || cancelledByUser.contains(job.id)) {
                 return@execute
             }
+            if (line.contains("[download] Destination:", ignoreCase = true)) {
+                streamIndex++
+            }
             val parsed = ProgressParser.parseLine(line, isAudioMp3)
-            val resolvedPercent = when {
+            val rawPercent = when {
                 parsed?.percent != null -> parsed.percent.coerceIn(0f, 100f)
                 progress >= 0f -> progress.coerceIn(0f, 100f)
                 else -> null
             }
 
+            val isProcessingStage = parsed?.stageText?.startsWith("Merging") == true ||
+                parsed?.stageText?.startsWith("Converting") == true
+
+            val mappedPercent = when {
+                isProcessingStage -> rawPercent ?: 95f
+                rawPercent == null -> null
+                isDashVideo && streamIndex <= 1 -> (rawPercent / 100f) * 82f
+                isDashVideo && streamIndex >= 2 -> 82f + ((rawPercent / 100f) * 12f)
+                else -> (rawPercent / 100f) * 95f
+            }
+
             DownloadQueueManager.updateJob(job.id) { current ->
-                val isProcessingStage = parsed?.stageText?.startsWith("Merging") == true ||
-                    parsed?.stageText?.startsWith("Converting") == true
                 current.copy(
                     status = if (isProcessingStage) DownloadStatus.PROCESSING else DownloadStatus.DOWNLOADING,
-                    progressPercent = resolvedPercent ?: current.progressPercent,
+                    progressPercent = mappedPercent ?: current.progressPercent,
                     downloadedBytes = parsed?.downloadedBytes ?: current.downloadedBytes,
                     totalBytes = parsed?.totalBytes?.takeIf { it > 0L } ?: current.totalBytes,
                     speedText = parsed?.speedText ?: current.speedText,
@@ -421,8 +710,30 @@ class DownloadService : Service() {
         }
     }
 
+    private fun cleanAria2Partials(jobDir: File) {
+        val files = jobDir.listFiles() ?: return
+        files.filter { it.extension.equals("aria2", ignoreCase = true) }.forEach { controlFile ->
+            val companion = File(jobDir, controlFile.name.removeSuffix(".aria2"))
+            runCatching { companion.delete() }
+            runCatching { controlFile.delete() }
+        }
+    }
+
+    private fun matchFormat(candidates: List<FormatOption>, target: FormatOption): FormatOption? {
+        return when (target.mediaType) {
+            MediaType.AUDIO -> candidates.firstOrNull {
+                it.mediaType == MediaType.AUDIO && it.audioMode == target.audioMode
+            }
+            MediaType.VIDEO -> {
+                val videos = candidates.filter { it.mediaType == MediaType.VIDEO }
+                videos.firstOrNull { it.height == target.height }
+                    ?: videos.minByOrNull { abs((it.height ?: 0) - (target.height ?: 0)) }
+            }
+        }
+    }
+
     private fun findCompletedOutputFile(jobDir: File): File? {
-        val ignoredExtensions = setOf("part", "ytdl", "aria2", "temp", "tmp")
+        val ignoredExtensions = setOf("part", "ytdl", "aria2", "temp", "tmp", "json")
         return jobDir.listFiles()
             ?.filter { file ->
                 file.isFile &&
@@ -433,10 +744,10 @@ class DownloadService : Service() {
             ?.maxByOrNull { it.lastModified() }
     }
 
-    private fun buildHistoryFormatBadge(job: DownloadJob): String {
-        return when (job.format.mediaType) {
+    private fun buildHistoryFormatBadge(format: FormatOption): String {
+        return when (format.mediaType) {
             MediaType.VIDEO -> {
-                val h = job.format.height
+                val h = format.height
                 when {
                     h == null -> "MP4"
                     h >= 4320 -> "4320p 8K"
@@ -447,7 +758,7 @@ class DownloadService : Service() {
                     else -> "${h}p"
                 }
             }
-            MediaType.AUDIO -> when (job.format.audioMode) {
+            MediaType.AUDIO -> when (format.audioMode) {
                 AudioMode.M4A_FAST -> "M4A"
                 AudioMode.MP3_128 -> "MP3 128K"
                 AudioMode.MP3_192 -> "MP3 192K"
@@ -457,7 +768,19 @@ class DownloadService : Service() {
         }
     }
 
+    private fun formatSpeed(bytesPerSec: Double): String {
+        if (bytesPerSec <= 0.0) return ""
+        val kb = 1024.0
+        val mb = kb * 1024.0
+        return when {
+            bytesPerSec >= mb -> String.format(Locale.US, "%.1f MB/s", bytesPerSec / mb)
+            bytesPerSec >= kb -> String.format(Locale.US, "%.0f KB/s", bytesPerSec / kb)
+            else -> "${bytesPerSec.toInt()} B/s"
+        }
+    }
+
     private fun destroyProcessSafely(jobId: String) {
+        BundledFfmpegRunner.cancel(jobId)
         runCatching { YoutubeDL.getInstance().destroyProcessById(jobId) }
     }
 
@@ -554,7 +877,7 @@ class DownloadService : Service() {
         if (wakeLock?.isHeld == true) return
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SnapFetch:DownloadWakeLock").apply {
-            acquire(30 * 60 * 1000L) // 30-min safety cap
+            acquire(30 * 60 * 1000L)
         }
     }
 

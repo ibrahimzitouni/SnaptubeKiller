@@ -18,6 +18,7 @@ import com.example.engine.EngineUpdateResult
 import com.example.engine.FormatExtractor
 import com.example.engine.YtDlpInitializer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -84,13 +85,16 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
         _historyFilter.value = filter
     }
 
+    private var fetchJob: Job? = null
+
     fun openFormatPickerForUrl(rawUrl: String): Boolean {
         val cleanUrl = UrlExtractor.extractFirstUrl(rawUrl) ?: return false
+        fetchJob?.cancel()
         _formatPickerState.value = FormatFetchState.Loading(
             url = cleanUrl,
             fallbackThumbnail = UrlExtractor.fallbackThumbnail(cleanUrl)
         )
-        viewModelScope.launch {
+        fetchJob = viewModelScope.launch {
             val result = FormatExtractor.fetchMetadata(app, cleanUrl)
             _formatPickerState.value = result.fold(
                 onSuccess = { FormatFetchState.Loaded(it) },

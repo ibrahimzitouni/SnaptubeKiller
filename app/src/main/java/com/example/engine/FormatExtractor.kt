@@ -1,52 +1,215 @@
 package com.example.engine
 
 import android.content.Context
+import android.util.Log
 import com.example.data.AudioMode
 import com.example.data.FormatOption
 import com.example.data.MediaType
 import com.example.data.UrlExtractor
 import com.example.data.VideoMetadata
 import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.mapper.VideoFormat
 import com.yausername.youtubedl_android.mapper.VideoInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.schabi.newpipe.extractor.MediaFormat
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.VideoStream
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 object FormatExtractor {
+    private const val TAG = "FormatExtractor"
 
     suspend fun fetchMetadata(context: Context, rawUrl: String): Result<VideoMetadata> =
         withContext(Dispatchers.IO) {
             val cleanUrl = UrlExtractor.extractFirstUrl(rawUrl)
                 ?: return@withContext Result.failure(IllegalArgumentException("Please enter a valid video URL"))
 
+            // FAST PATH: Native in-process NewPipeExtractor (~1-2s, zero Python boot)
+            if (UrlExtractor.isYouTubeUrl(cleanUrl)) {
+                val nativeResult = runCatching {
+                    fetchWithNewPipe(cleanUrl)
+                }
+                if (nativeResult.isSuccess) {
+                    return@withContext nativeResult
+                } else {
+                    Log.w(TAG, "NewPipe native extraction failed; falling back to yt-dlp", nativeResult.exceptionOrNull())
+                }
+            }
+
+            // FALLBACK PATH: yt-dlp with fast extractor flags + --no-playlist
             val initState = YtDlpInitializer.ensureInitialized(context)
             if (initState is EngineInitState.Failed) {
                 return@withContext Result.failure(IllegalStateException(initState.message))
             }
 
             runCatching {
-                val info = YoutubeDL.getInstance().getInfo(cleanUrl)
-                buildMetadata(cleanUrl, info)
+                val request = YoutubeDLRequest(cleanUrl).apply {
+                    addOption("--no-playlist")
+                    addOption("--extractor-args", "youtube:player_skip=webpage,configs")
+                }
+                val info = YoutubeDL.getInstance().getInfo(request)
+                buildMetadataFromYtDlp(cleanUrl, info)
             }
         }
 
-    internal fun buildMetadata(url: String, info: VideoInfo): VideoMetadata {
+    private fun fetchWithNewPipe(url: String): VideoMetadata {
+        val extractor = ServiceList.YouTube.getStreamExtractor(url)
+        extractor.fetchPage()
+
+        val title = extractor.name?.takeIf { it.isNotBlank() } ?: "Video"
+        val channel = extractor.uploaderName?.takeIf { it.isNotBlank() } ?: "Unknown channel"
+        val durationSec = extractor.length.coerceAtLeast(0L)
+        val thumbnail = extractor.thumbnails
+            ?.maxByOrNull { it.width }
+            ?.url
+            ?.takeIf { it.isNotBlank() }
+            ?: UrlExtractor.fallbackThumbnail(url)
+
+        val audioStreams = extractor.audioStreams
+            .orEmpty()
+            .filter { isDirectHttpUrl(it.content) }
+
+        val bestM4aAudio = audioStreams
+            .filter { it.format == MediaFormat.M4A }
+            .maxByOrNull { it.averageBitrate }
+        val bestAnyAudio = audioStreams.maxByOrNull { it.averageBitrate }
+        val chosenAudio = bestM4aAudio ?: bestAnyAudio
+
+        val (audioBytes, audioEstimated) = estimateNewPipeAudioSize(chosenAudio, durationSec)
+        val m4aBitrate = (chosenAudio?.averageBitrate?.takeIf { it > 0 } ?: 128).coerceIn(64, 320)
+        val chosenAudioUrl = chosenAudio?.content?.takeIf { isDirectHttpUrl(it) }
+        val audioExt = when (chosenAudio?.format) {
+            MediaFormat.M4A -> "m4a"
+            MediaFormat.WEBMA, MediaFormat.WEBMA_OPUS -> "webm"
+            MediaFormat.OPUS -> "opus"
+            MediaFormat.MP3 -> "mp3"
+            else -> "m4a"
+        }
+
+        val fastM4a = FormatOption(
+            id = "audio_m4a_fast",
+            mediaType = MediaType.AUDIO,
+            label = "Fast (M4A)",
+            subtitle = "Original audio • $m4aBitrate kbps",
+            badge = "INSTANT",
+            ext = audioExt,
+            sizeBytes = audioBytes,
+            isEstimatedSize = audioEstimated,
+            audioMode = AudioMode.M4A_FAST,
+            targetBitrateKbps = m4aBitrate,
+            isQuickOption = true,
+            audioStreamUrl = chosenAudioUrl,
+            audioSizeBytes = audioBytes,
+            isNativeExtracted = true
+        )
+
+        val allMusic = listOf(
+            fastM4a,
+            mp3Option(AudioMode.MP3_128, 128, durationSec, false, chosenAudioUrl, audioBytes, true),
+            mp3Option(AudioMode.MP3_192, 192, durationSec, false, chosenAudioUrl, audioBytes, true),
+            mp3Option(AudioMode.MP3_320, 320, durationSec, true, chosenAudioUrl, audioBytes, true)
+        )
+        val quickMusic = listOf(fastM4a, allMusic.last())
+
+        // Combine videoOnly + muxed video streams
+        val allCandidates = (extractor.videoOnlyStreams.orEmpty() + extractor.videoStreams.orEmpty())
+            .filter { isDirectHttpUrl(it.content) && it.height > 0 }
+
+        val grouped = allCandidates.groupBy { normalizeHeightBucket(it.height) }
+
+        val allVideo = grouped.entries
+            .sortedBy { it.key }
+            .mapNotNull { (bucketHeight, candidates) ->
+                val best = candidates.maxByOrNull { newPipeVideoPreferenceScore(it) }
+                    ?: return@mapNotNull null
+
+                val needsAudioMerge = best.isVideoOnly
+                val (videoBytes, videoEstimated) = estimateNewPipeVideoSize(best, bucketHeight, durationSec)
+                val totalBytes = if (needsAudioMerge) videoBytes + audioBytes else videoBytes
+                val isEstimated = videoEstimated || (needsAudioMerge && audioEstimated)
+                val is60Fps = best.fps >= 50
+                val isHdr = isNewPipeHdr(best)
+                val hint = qualityTag(bucketHeight)
+                val codecShort = shortVideoCodec(best.codec)
+
+                val subtitle = buildList {
+                    if (hint != null) add(hint)
+                    if (is60Fps) add("${best.fps}fps")
+                    if (isHdr) add("HDR")
+                    add("MP4")
+                    if (codecShort != null) add(codecShort)
+                }.joinToString(" • ")
+
+                val label = when (bucketHeight) {
+                    1440 -> "1440p (2K)"
+                    2160 -> "2160p (4K)"
+                    4320 -> "4320p (8K)"
+                    else -> "${bucketHeight}p"
+                }
+
+                FormatOption(
+                    id = "np_video_${bucketHeight}_${best.itag}",
+                    mediaType = MediaType.VIDEO,
+                    label = label,
+                    subtitle = subtitle,
+                    badge = hint,
+                    ext = if (best.format == MediaFormat.WEBM) "webm" else "mp4",
+                    sizeBytes = totalBytes,
+                    isEstimatedSize = isEstimated,
+                    height = bucketHeight,
+                    is60Fps = is60Fps,
+                    isHdr = isHdr,
+                    videoStreamUrl = best.content,
+                    audioStreamUrl = if (needsAudioMerge) chosenAudioUrl else null,
+                    videoSizeBytes = videoBytes,
+                    audioSizeBytes = if (needsAudioMerge) audioBytes else 0L,
+                    isNativeExtracted = true
+                )
+            }
+
+        val resolvedVideos = if (allVideo.isNotEmpty()) {
+            allVideo
+        } else {
+            throw IllegalStateException("No downloadable video streams found")
+        }
+
+        val quickVideo = buildQuickVideos(resolvedVideos)
+
+        return VideoMetadata(
+            url = url,
+            title = title,
+            channel = channel,
+            thumbnailUrl = thumbnail,
+            durationSeconds = durationSec,
+            quickMusicOptions = quickMusic,
+            quickVideoOptions = quickVideo,
+            allMusicOptions = allMusic,
+            allVideoOptions = resolvedVideos,
+            bestAudioFormatId = chosenAudio?.itag?.toString()
+        )
+    }
+
+    private fun buildMetadataFromYtDlp(url: String, info: VideoInfo): VideoMetadata {
         val durationSec = info.duration.toLong().coerceAtLeast(0L)
         val formats = info.formats.orEmpty()
 
         val title = info.title?.takeIf { it.isNotBlank() } ?: "Video"
-        val channel = info.uploader?.takeIf { it.isNotBlank() }
-            ?: "Unknown channel"
+        val channel = info.uploader?.takeIf { it.isNotBlank() } ?: "Unknown channel"
         val thumbnail = info.thumbnail?.takeIf { it.isNotBlank() }
             ?: UrlExtractor.fallbackThumbnail(url)
 
         val audioFormats = formats.filter { isAudioOnly(it) }
         val bestM4aAudio = audioFormats
-            .filter { it.ext.equals("m4a", ignoreCase = true) || (it.acodec ?: "").contains("mp4a", ignoreCase = true) }
+            .filter {
+                it.ext.equals("m4a", ignoreCase = true) ||
+                    (it.acodec ?: "").contains("mp4a", ignoreCase = true)
+            }
             .maxByOrNull { effectiveAudioScore(it) }
-        val bestAnyAudio = audioFormats.maxByOrNull { effectiveAudioScore(it) }
-        val chosenAudio = bestM4aAudio ?: bestAnyAudio
+        val chosenAudio = bestM4aAudio ?: audioFormats.maxByOrNull { effectiveAudioScore(it) }
 
         val (audioBytes, audioEstimated) = estimateStreamSize(
             format = chosenAudio,
@@ -58,6 +221,7 @@ object FormatExtractor {
                 ?: chosenAudio?.tbr?.takeIf { it > 0 }?.toDouble()
                 ?: 128.0
             ).roundToInt().coerceIn(64, 320)
+        val directAudioUrl = chosenAudio?.url?.takeIf { isDirectHttpUrl(it) }
 
         val fastM4aOption = FormatOption(
             id = "audio_m4a_fast",
@@ -71,30 +235,24 @@ object FormatExtractor {
             audioFormatId = chosenAudio?.formatId,
             audioMode = AudioMode.M4A_FAST,
             targetBitrateKbps = m4aBitrate,
-            isQuickOption = true
+            isQuickOption = true,
+            audioStreamUrl = directAudioUrl,
+            audioSizeBytes = audioBytes,
+            isNativeExtracted = false
         )
-
-        val mp3_128 = mp3Option(AudioMode.MP3_128, 128, durationSec, isQuick = false)
-        val mp3_192 = mp3Option(AudioMode.MP3_192, 192, durationSec, isQuick = false)
-        val mp3_320 = mp3Option(AudioMode.MP3_320, 320, durationSec, isQuick = true)
 
         val allMusic = listOf(
-            fastM4aOption.copy(
-                label = "Fast — M4A (Original Audio)",
-                subtitle = "Direct stream • $m4aBitrate kbps • no re-encode"
-            ),
-            mp3_128,
-            mp3_192,
-            mp3_320
+            fastM4aOption,
+            mp3Option(AudioMode.MP3_128, 128, durationSec, false, directAudioUrl, audioBytes, false),
+            mp3Option(AudioMode.MP3_192, 192, durationSec, false, directAudioUrl, audioBytes, false),
+            mp3Option(AudioMode.MP3_320, 320, durationSec, true, directAudioUrl, audioBytes, false)
         )
+        val quickMusic = listOf(fastM4aOption, allMusic.last())
 
-        val quickMusic = listOf(fastM4aOption, mp3_320)
-
-        // Build deduplicated video resolution list sorted lowest -> highest
         val videoCandidates = formats.filter { isVideoStream(it) && it.height > 0 }
         val groupedByHeight = videoCandidates.groupBy { normalizeHeightBucket(it.height) }
-
         val bestAudioId = chosenAudio?.formatId
+
         val allVideo = groupedByHeight.entries
             .sortedBy { it.key }
             .mapNotNull { (bucketHeight, bucketFormats) ->
@@ -112,20 +270,15 @@ object FormatExtractor {
                 val isEstimated = videoEstimated || (needsAudioMerge && audioEstimated)
                 val is60Fps = best.fps >= 50
                 val isHdr = isHdrStream(best)
-
                 val qualityHint = qualityTag(bucketHeight)
-                val metaParts = buildList {
+                val codecShort = shortVideoCodec(best.vcodec)
+                val subtitle = buildList {
                     if (qualityHint != null) add(qualityHint)
                     if (is60Fps) add("${best.fps}fps")
                     if (isHdr) add("HDR")
                     add("MP4")
-                }
-
-                val codecShort = shortVideoCodec(best.vcodec)
-                val subtitle = buildString {
-                    append(metaParts.joinToString(" • "))
-                    if (codecShort != null) append(" • $codecShort")
-                }
+                    if (codecShort != null) add(codecShort)
+                }.joinToString(" • ")
 
                 val displayLabel = when (bucketHeight) {
                     1440 -> "1440p (2K)"
@@ -147,7 +300,12 @@ object FormatExtractor {
                     audioFormatId = if (needsAudioMerge) bestAudioId else null,
                     height = bucketHeight,
                     is60Fps = is60Fps,
-                    isHdr = isHdr
+                    isHdr = isHdr,
+                    videoStreamUrl = best.url?.takeIf { isDirectHttpUrl(it) },
+                    audioStreamUrl = if (needsAudioMerge) directAudioUrl else null,
+                    videoSizeBytes = videoBytes,
+                    audioSizeBytes = if (needsAudioMerge) audioBytes else 0L,
+                    isNativeExtracted = false
                 )
             }
 
@@ -157,28 +315,6 @@ object FormatExtractor {
             defaultFallbackVideos(durationSec, bestAudioId, audioBytes)
         }
 
-        val fastVideo = pickClosestVideo(resolvedAllVideo, targetHeight = 480)
-            ?: resolvedAllVideo.first()
-        val highVideo = resolvedAllVideo
-            .filter { (it.height ?: 0) <= 1080 }
-            .maxByOrNull { it.height ?: 0 }
-            ?.takeIf { it.id != fastVideo.id }
-            ?: resolvedAllVideo.lastOrNull { it.id != fastVideo.id }
-
-        val quickVideo = buildList {
-            add(
-                fastVideo.copy(
-                    label = "Fast (${fastVideo.height ?: 480}p)",
-                    isQuickOption = true
-                )
-            )
-            if (highVideo != null) {
-                val h = highVideo.height ?: 1080
-                val tag = if (h >= 1080) "High quality (${h}p)" else "Best quality (${h}p)"
-                add(highVideo.copy(label = tag, isQuickOption = true))
-            }
-        }
-
         return VideoMetadata(
             url = url,
             title = title,
@@ -186,18 +322,39 @@ object FormatExtractor {
             thumbnailUrl = thumbnail,
             durationSeconds = durationSec,
             quickMusicOptions = quickMusic,
-            quickVideoOptions = quickVideo,
+            quickVideoOptions = buildQuickVideos(resolvedAllVideo),
             allMusicOptions = allMusic,
             allVideoOptions = resolvedAllVideo,
             bestAudioFormatId = bestAudioId
         )
     }
 
+    private fun buildQuickVideos(allVideo: List<FormatOption>): List<FormatOption> {
+        val fastVideo = allVideo.minByOrNull { abs((it.height ?: 0) - 480) } ?: allVideo.first()
+        val highVideo = allVideo
+            .filter { (it.height ?: 0) <= 1080 }
+            .maxByOrNull { it.height ?: 0 }
+            ?.takeIf { it.id != fastVideo.id }
+            ?: allVideo.lastOrNull { it.id != fastVideo.id }
+
+        return buildList {
+            add(fastVideo.copy(label = "Fast (${fastVideo.height ?: 480}p)", isQuickOption = true))
+            if (highVideo != null) {
+                val h = highVideo.height ?: 1080
+                val tag = if (h >= 1080) "High quality (${h}p)" else "Best quality (${h}p)"
+                add(highVideo.copy(label = tag, isQuickOption = true))
+            }
+        }
+    }
+
     private fun mp3Option(
         mode: AudioMode,
         bitrateKbps: Int,
         durationSec: Long,
-        isQuick: Boolean
+        isQuick: Boolean,
+        audioStreamUrl: String?,
+        sourceAudioBytes: Long,
+        isNativeExtracted: Boolean
     ): FormatOption {
         val estimatedBytes = if (durationSec > 0L) {
             ((bitrateKbps * 1000.0) * durationSec / 8.0).toLong()
@@ -215,8 +372,58 @@ object FormatExtractor {
             isEstimatedSize = true,
             audioMode = mode,
             targetBitrateKbps = bitrateKbps,
-            isQuickOption = isQuick
+            isQuickOption = isQuick,
+            audioStreamUrl = audioStreamUrl,
+            audioSizeBytes = sourceAudioBytes,
+            isNativeExtracted = isNativeExtracted
         )
+    }
+
+    private fun newPipeVideoPreferenceScore(stream: VideoStream): Double {
+        var score = 0.0
+        val codec = stream.codec?.lowercase().orEmpty()
+        // Strongly prefer MP4 + H.264 for sub-second native MediaMuxer merging
+        if (stream.format == MediaFormat.MPEG_4) score += 120.0
+        if (codec.startsWith("avc1") || codec.contains("h264")) score += 90.0
+        else if (codec.startsWith("vp9") || codec.startsWith("vp09")) score += 45.0
+        else if (codec.startsWith("av01")) score += 30.0
+        if (!stream.isVideoOnly) score += 15.0
+        if (stream.fps >= 50) score += 18.0
+        if (isNewPipeHdr(stream)) score += 10.0
+        val cl = stream.itagItem?.contentLength ?: 0L
+        if (cl > 0L) score += 8.0
+        return score
+    }
+
+    private fun isNewPipeHdr(stream: VideoStream): Boolean {
+        val res = stream.resolution.orEmpty().lowercase()
+        val codec = stream.codec.orEmpty().lowercase()
+        return res.contains("hdr") || codec.contains("vp9.2")
+    }
+
+    private fun estimateNewPipeAudioSize(stream: AudioStream?, durationSec: Long): Pair<Long, Boolean> {
+        val cl = stream?.itagItem?.contentLength ?: 0L
+        if (cl > 0L) return cl to false
+        val kbps = stream?.averageBitrate?.takeIf { it > 0 }?.toDouble() ?: 128.0
+        return if (durationSec > 0L) (((kbps * 1000.0) * durationSec) / 8.0).toLong() to true else 0L to true
+    }
+
+    private fun estimateNewPipeVideoSize(
+        stream: VideoStream,
+        bucketHeight: Int,
+        durationSec: Long
+    ): Pair<Long, Boolean> {
+        val cl = stream.itagItem?.contentLength ?: 0L
+        if (cl > 0L) return cl to false
+        val kbps = (stream.itagItem?.bitrate?.takeIf { it > 0 }?.toDouble()?.div(1000.0))
+            ?: fallbackVideoBitrateKbps(bucketHeight, stream.fps)
+        return if (durationSec > 0L) (((kbps * 1000.0) * durationSec) / 8.0).toLong() to true else 0L to true
+    }
+
+    private fun isDirectHttpUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        return url.startsWith("http://", ignoreCase = true) ||
+            url.startsWith("https://", ignoreCase = true)
     }
 
     private fun isAudioOnly(format: VideoFormat): Boolean {
@@ -267,8 +474,8 @@ object FormatExtractor {
 
     private fun normalizeHeightBucket(rawHeight: Int): Int {
         val standard = listOf(144, 240, 360, 480, 720, 1080, 1440, 2160, 4320)
-        return standard.minByOrNull { kotlin.math.abs(it - rawHeight) }
-            ?.takeIf { kotlin.math.abs(it - rawHeight) <= rawHeight * 0.15 }
+        return standard.minByOrNull { abs(it - rawHeight) }
+            ?.takeIf { abs(it - rawHeight) <= rawHeight * 0.15 }
             ?: rawHeight
     }
 
@@ -358,10 +565,5 @@ object FormatExtractor {
                 height = h
             )
         }
-    }
-
-    private fun pickClosestVideo(options: List<FormatOption>, targetHeight: Int): FormatOption? {
-        if (options.isEmpty()) return null
-        return options.minByOrNull { kotlin.math.abs((it.height ?: 0) - targetHeight) }
     }
 }

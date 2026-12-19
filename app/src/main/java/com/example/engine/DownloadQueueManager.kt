@@ -33,7 +33,7 @@ object DownloadQueueManager {
             format = format,
             status = DownloadStatus.QUEUED,
             totalBytes = format.sizeBytes,
-            stageText = "Queued…"
+            stageText = "Starting…"
         )
         _jobs.update { current -> listOf(job) + current }
         startServiceAction(context, DownloadService.ACTION_PROCESS_QUEUE)
@@ -41,11 +41,19 @@ object DownloadQueueManager {
     }
 
     fun pause(context: Context, jobId: String) {
+        val target = getJob(jobId) ?: return
+        // Protect active merging/converting/saving from interruption
+        if (target.status == DownloadStatus.PROCESSING) return
+
+        val wasActive = target.status == DownloadStatus.QUEUED ||
+            target.status == DownloadStatus.FETCHING ||
+            target.status == DownloadStatus.DOWNLOADING
+        if (!wasActive) return
+
         updateJob(jobId) { job ->
             if (job.status == DownloadStatus.QUEUED ||
                 job.status == DownloadStatus.FETCHING ||
-                job.status == DownloadStatus.DOWNLOADING ||
-                job.status == DownloadStatus.PROCESSING
+                job.status == DownloadStatus.DOWNLOADING
             ) {
                 job.copy(
                     status = DownloadStatus.PAUSED,
@@ -64,7 +72,7 @@ object DownloadQueueManager {
                 job.copy(
                     status = DownloadStatus.QUEUED,
                     errorMessage = null,
-                    stageText = "Queued…"
+                    stageText = "Resuming…"
                 )
             } else job
         }
@@ -72,26 +80,35 @@ object DownloadQueueManager {
     }
 
     fun cancel(context: Context, jobId: String) {
-        updateJob(jobId) { job ->
-            job.copy(
-                status = DownloadStatus.CANCELLED,
-                speedText = "",
-                etaSeconds = null,
-                stageText = "Cancelled"
+        val existing = getJob(jobId)
+        val isActivelyRunning = existing != null && (
+            existing.status == DownloadStatus.QUEUED ||
+                existing.status == DownloadStatus.FETCHING ||
+                existing.status == DownloadStatus.DOWNLOADING ||
+                existing.status == DownloadStatus.PROCESSING
             )
+
+        removeJob(jobId)
+
+        if (!isActivelyRunning) {
+            // Clean up locally without starting the foreground service (avoids FGS flash/crash)
+            runCatching { getJobCacheDir(context, jobId).deleteRecursively() }
+            return
         }
+
         startServiceAction(context, DownloadService.ACTION_CANCEL, jobId)
-        _jobs.update { current -> current.filterNot { it.id == jobId } }
     }
 
     fun pauseAll(context: Context) {
+        var anyPaused = false
         _jobs.update { current ->
             current.map { job ->
+                // Never kill jobs currently merging/converting/saving
                 if (job.status == DownloadStatus.QUEUED ||
                     job.status == DownloadStatus.FETCHING ||
-                    job.status == DownloadStatus.DOWNLOADING ||
-                    job.status == DownloadStatus.PROCESSING
+                    job.status == DownloadStatus.DOWNLOADING
                 ) {
+                    anyPaused = true
                     job.copy(
                         status = DownloadStatus.PAUSED,
                         speedText = "",
@@ -101,22 +118,28 @@ object DownloadQueueManager {
                 } else job
             }
         }
-        startServiceAction(context, DownloadService.ACTION_PAUSE_ALL)
+        if (anyPaused) {
+            startServiceAction(context, DownloadService.ACTION_PAUSE_ALL)
+        }
     }
 
     fun resumeAll(context: Context) {
+        var anyResumed = false
         _jobs.update { current ->
             current.map { job ->
                 if (job.status == DownloadStatus.PAUSED || job.status == DownloadStatus.FAILED) {
+                    anyResumed = true
                     job.copy(
                         status = DownloadStatus.QUEUED,
                         errorMessage = null,
-                        stageText = "Queued…"
+                        stageText = "Resuming…"
                     )
                 } else job
             }
         }
-        startServiceAction(context, DownloadService.ACTION_PROCESS_QUEUE)
+        if (anyResumed) {
+            startServiceAction(context, DownloadService.ACTION_PROCESS_QUEUE)
+        }
     }
 
     fun updateJob(jobId: String, transform: (DownloadJob) -> DownloadJob) {
@@ -164,7 +187,6 @@ object DownloadQueueManager {
         runCatching {
             ContextCompat.startForegroundService(context.applicationContext, intent)
         }.onFailure {
-            // Fallback if background start isn't allowed in rare edge cases
             runCatching { context.applicationContext.startService(intent) }
         }
     }

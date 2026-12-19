@@ -669,8 +669,10 @@ private fun ActiveDownloadCard(
                     modifier = Modifier.weight(1f)
                 )
 
+                val isProcessing = job.status == DownloadStatus.PROCESSING
                 IconButton(
                     onClick = if (isPausedOrFailed) onResume else onPause,
+                    enabled = !isProcessing,
                     modifier = Modifier.testTag("toggle_job_${job.id}")
                 ) {
                     Icon(
@@ -684,10 +686,10 @@ private fun ActiveDownloadCard(
                             DownloadStatus.PAUSED -> stringResource(R.string.action_resume)
                             else -> stringResource(R.string.action_pause)
                         },
-                        tint = if (job.status == DownloadStatus.FAILED) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = when {
+                            isProcessing -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                            job.status == DownloadStatus.FAILED -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
                     )
                 }

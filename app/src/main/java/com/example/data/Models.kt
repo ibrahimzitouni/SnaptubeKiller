@@ -35,7 +35,12 @@ data class FormatOption(
     val height: Int? = null,
     val is60Fps: Boolean = false,
     val isHdr: Boolean = false,
-    val isQuickOption: Boolean = false
+    val isQuickOption: Boolean = false,
+    val videoStreamUrl: String? = null,
+    val audioStreamUrl: String? = null,
+    val videoSizeBytes: Long = 0L,
+    val audioSizeBytes: Long = 0L,
+    val isNativeExtracted: Boolean = false
 )
 
 @Serializable
@@ -176,6 +181,15 @@ object UrlExtractor {
 
     fun isPlaylistUrl(url: String): Boolean {
         return url.contains("youtube.com/playlist", ignoreCase = true)
+    }
+
+    fun isYouTubeUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("://youtube.com/") ||
+            lower.contains("://www.youtube.com/") ||
+            lower.contains("://m.youtube.com/") ||
+            lower.contains("://music.youtube.com/") ||
+            lower.contains("://youtu.be/")
     }
 
     fun extractYouTubeVideoId(url: String): String? {

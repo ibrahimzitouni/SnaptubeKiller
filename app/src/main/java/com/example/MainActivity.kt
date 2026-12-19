@@ -378,6 +378,7 @@ private fun shareMediaExternally(context: Context, item: HistoryItem) {
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = item.mimeType
         putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newRawUri(null, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     runCatching {

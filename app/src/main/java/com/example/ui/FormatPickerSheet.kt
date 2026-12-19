@@ -127,9 +127,10 @@ private fun FormatPickerContent(
     onRetry: (String) -> Unit,
     onDownloadClick: (VideoMetadata, FormatOption) -> Unit
 ) {
-    var selectedOption by remember { mutableStateOf<FormatOption?>(null) }
+    val loadedUrl = (state as? FormatFetchState.Loaded)?.metadata?.url
+    var selectedOption by remember(loadedUrl) { mutableStateOf<FormatOption?>(null) }
 
-    LaunchedEffect(state) {
+    LaunchedEffect(loadedUrl) {
         if (state is FormatFetchState.Loaded && selectedOption == null) {
             selectedOption = state.metadata.allVideoOptions.firstOrNull { it.height == 1080 }
                 ?: state.metadata.allVideoOptions.lastOrNull { (it.height ?: 0) <= 1080 }
@@ -244,7 +245,7 @@ private fun FormatPickerContent(
                 } else {
                     "Movies/SnapFetch"
                 }
-                val engineLabel = if (useAria2c) "via ${aria2cConnections}x aria2c" else "via multi-fragment"
+                val engineLabel = if (useAria2c) "• ${aria2cConnections}x Turbo" else "• Single stream"
 
                 Column(
                     modifier = Modifier
